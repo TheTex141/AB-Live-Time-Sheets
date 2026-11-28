@@ -222,19 +222,21 @@ function tempPassword() {
   const r = crypto.getRandomValues(new Uint32Array(3));
   return `${words[r[0] % words.length]}-${1000 + (r[1] % 9000)}-${words[r[2] % words.length]}`;
 }
-function loginEmail({ user, username, password, by }) {
+function loginEmail({ user, username, password, by, reset }) {
   const site = location.origin + location.pathname.replace(/index\.html$/, '');
   const first = (user.name || '').split(' ')[0] || 'there';
   const subject = `Your ${S.settings.company || 'AB LIVE'} Timesheets login`;
-  const body = `Hi ${first},\n\nYou've been set up on ${S.settings.company || 'AB LIVE'} Timesheets, where you'll find your jobs, hours, overtime and invoices.\n\nWebsite: ${site}\nUsername: ${username || user.email}\nTemporary password: ${password}\n\nWhen you sign in for the first time you'll be asked to choose your own password.\n\nThanks,\n${by || ''}`;
-  return { subject, body, to: user.email };
+  const intro = reset ? `Your ${S.settings.company || 'AB LIVE'} Timesheets login has been reset.` : `You've been set up on ${S.settings.company || 'AB LIVE'} Timesheets, where you'll find your jobs, hours, overtime and invoices.`;
+  const after = reset ? 'When you sign in you\'ll be asked to choose a new password of your own.' : 'When you sign in for the first time you\'ll be asked to choose your own password.';
+  const body = `Hi ${first},\n\n${intro}\n\nWebsite: ${site}\nUsername: ${username || user.email}\nTemporary password: ${password}\n\n${after}\n\nThanks,\n${by || ''}`;
+  return { subject: reset ? `Your ${S.settings.company || 'AB LIVE'} Timesheets login has been reset` : subject, body, to: user.email };
 }
-async function showLoginDetails({ user, username, password }) {
-  const m = loginEmail({ user, username, password, by: S.user.name });
+async function showLoginDetails({ user, username, password, reset }) {
+  const m = loginEmail({ user, username, password, reset, by: S.user.name });
   const gmail = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(m.to)}&su=${encodeURIComponent(m.subject)}&body=${encodeURIComponent(m.body)}`;
   const mailto = `mailto:${encodeURIComponent(m.to)}?subject=${encodeURIComponent(m.subject)}&body=${encodeURIComponent(m.body)}`;
   await modal('Send their login details', [
-    h('p', { style: { margin: 0 } }, `${user.name}'s account is ready. Send them this email so they can sign in. They'll be asked to choose their own password the first time.`),
+    h('p', { style: { margin: 0 } }, reset ? `${user.name}'s login has been reset and they've been signed out. Send them this email with their new temporary password.` : `${user.name}'s account is ready. Send them this email so they can sign in. They'll be asked to choose their own password the first time.`),
     h('div.panel', { style: { padding: '12px 14px' } },
       h('div.small.muted', `To: ${m.to}`), h('div.small.muted', `Subject: ${m.subject}`),
       h('pre', { style: { whiteSpace: 'pre-wrap', margin: '10px 0 0', font: '13.5px/1.5 var(--body)', color: 'var(--text)' } }, m.body)),
@@ -242,7 +244,7 @@ async function showLoginDetails({ user, username, password }) {
       h('a.btn.primary', { href: gmail, target: '_blank', rel: 'noopener' }, 'Open in Gmail'),
       h('a.btn', { href: mailto }, 'Open in mail app'),
       h('button.btn.ghost', { onclick: async () => { try { await navigator.clipboard.writeText(`${m.subject}\n\n${m.body}`); toast('Copied', 'ok'); } catch (e) { toast('Couldn\'t copy — select the text instead', 'err'); } } }, 'Copy text')),
-    h('p.hint', { style: { margin: 0 } }, 'The temporary password isn\'t stored anywhere, so send it now. If it gets lost, use "Send reset" on the Users page.'),
+    h('p.hint', { style: { margin: 0 } }, 'The temporary password isn\'t stored anywhere, so send it now. If it gets lost, use "Reset login" on the Users page.'),
   ], [{ label: 'Done', primary: true }], { wide: true });
 }
 
@@ -972,7 +974,7 @@ async function pageUsers(main) {
         h('td.mono', u.email), h('td', role),
         h('td', u.active === false ? h('span.chip.dim', 'Disabled') : u.mustChangePassword ? h('span.chip.warn', 'Not signed in yet') : h('span.chip.good', 'Active')),
         h('td', h('div.row', { style: { justifyContent: 'flex-end', gap: '6px', flexWrap: 'nowrap' } },
-          h('button.btn.sm', { title: 'Email them a link to set a new password', onclick: async () => { try { await S.store.resetPassword(u.email); toast(`Password reset email sent to ${u.email}`, 'ok'); } catch (e) { fail(e); } } }, 'Send reset'),
+          u.id !== S.user.id ? h('button.btn.sm', { title: 'Set a new temporary password and email it to them', onclick: () => resetLogin(u) }, 'Reset login') : null,
           u.id !== S.user.id ? h('button.btn.sm' + (u.active === false ? '' : '.danger'), { onclick: async () => { try { await S.store.updateUser(u.id, { active: u.active === false }); route(); } catch (e) { fail(e); } } }, u.active === false ? 'Enable' : 'Disable') : null)));
     }))))),
   h('p.hint', 'People sign in with their username or email. "Not signed in yet" means they haven\'t replaced their temporary password. Disabling someone stops them signing in but keeps their timesheets. To delete a login completely, remove it in the Firebase console → Authentication.'));
@@ -995,6 +997,27 @@ async function pageUsers(main) {
       if (await S.store.usernameTaken(u)) throw new Error(`The username "${u}" is already taken`);
       const r = await S.store.createUser({ name: name.value.trim(), email: email.value.trim(), role: role.value, username: u, password: pw.value });
       return { ...r, user: { name: name.value.trim(), email: email.value.trim() }, username: u, password: pw.value };
+    } }], { wide: true });
+    if (res) { await showLoginDetails(res); route(); }
+  }
+  async function resetLogin(u) {
+    const live = S.store.mode !== 'demo';
+    if (live && !CONFIG.adminApi) {
+      const sent = await modal(`Reset ${u.name}'s login`, [
+        h('p', { style: { margin: 0 } }, 'Setting a new temporary password needs the small admin helper (a free Cloudflare Worker) that isn\'t connected yet. See worker/README.md in the repo.'),
+        h('p.muted', { style: { margin: 0 } }, 'In the meantime you can email them Firebase\'s own reset link so they can choose a new password themselves.'),
+      ], [{ label: 'Cancel' }, { label: 'Email reset link', primary: true, run: async () => { await S.store.resetPassword(u.email); return true; } }]);
+      if (sent) toast(`Reset link sent to ${u.email}`, 'ok');
+      return;
+    }
+    const pw = inp(tempPassword(), { style: { fontFamily: 'var(--mono)' } });
+    const res = await modal(`Reset ${u.name}'s login`, [
+      h('p', { style: { margin: 0 } }, `This sets a new temporary password for ${u.name}${u.username ? ` (username ${u.username})` : ''} and signs them out everywhere. They'll have to choose their own password when they next sign in.`),
+      field('New temporary password', h('div.row', { style: { flexWrap: 'nowrap' } }, pw, h('button.btn.sm', { type: 'button', onclick: () => { pw.value = tempPassword(); } }, 'Generate'))),
+    ], [{ label: 'Cancel' }, { label: 'Reset login', primary: true, danger: false, run: async () => {
+      if (pw.value.length < 8) throw new Error('Make the temporary password at least 8 characters');
+      await S.store.resetUserPassword(u.id, pw.value, CONFIG.adminApi);
+      return { user: u, username: u.username, password: pw.value, reset: true };
     } }], { wide: true });
     if (res) { await showLoginDetails(res); route(); }
   }

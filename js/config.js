@@ -13,5 +13,7 @@ export const CONFIG = {
     messagingSenderId: '294851495169',
     appId: '1:294851495169:web:e7a2178abf72c5d103c700',
   },
+  // Address of the Cloudflare Worker that lets admins reset someone's login (see worker/README.md). Empty = not set up.
+  adminApi: '',
   googleClientId: '294851495169-qkg7doge8d94el70umgovefh5k0rb49v.apps.googleusercontent.com',
 };

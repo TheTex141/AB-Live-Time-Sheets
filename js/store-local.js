@@ -63,6 +63,7 @@ export function createLocalStore() {
     async signOut() { db.session = null; touch(); listener?.(null); },
     async resetPassword() { throw new Error('Password reset emails are not sent in demo mode. Demo passwords are demo1234.'); },
     async changePassword(pw) { const u = me(); if (!u) throw new Error('Not signed in'); u.password = pw; u.mustChangePassword = false; touch(); },
+    async resetUserPassword(uid, password) { requireAdmin(); const u = db.users[uid]; if (!u) throw new Error('No such user'); u.password = password; u.mustChangePassword = true; touch(); return { ok: true }; },
     async usernameTaken(username) { return Object.values(db.users).some((u) => u.username === username); },
     async setUsername(uid, username) {
       requireAdmin();

@@ -71,6 +71,17 @@ export async function createFirebaseStore(config) {
       await authMod.updatePassword(auth.currentUser, pw);
       if (current?.mustChangePassword) { await fs.updateDoc(d('users', current.id), { mustChangePassword: false }); current.mustChangePassword = false; }
     },
+    /** Admin: set a new temporary password for someone via the admin Worker; they must change it at next sign-in. */
+    async resetUserPassword(uid, password, apiBase) {
+      if (!apiBase) throw new Error('Login resets aren\'t set up yet (adminApi in js/config.js).');
+      const idToken = await auth.currentUser.getIdToken(true);
+      let r;
+      try { r = await fetch(apiBase.replace(/\/+$/, '') + '/reset-password', { method: 'POST', headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ uid, password }) }); }
+      catch (e) { throw new Error('Couldn\'t reach the reset service — check your connection and try again.'); }
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `Reset failed (${r.status})`);
+      return j;
+    },
     async usernameTaken(username) { return (await fs.getDoc(d('usernames', username))).exists(); },
     /** Admin: give a user a username (or change it). */
     async setUsername(uid, username, email) {

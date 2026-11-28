@@ -64,7 +64,7 @@ Sign in as `admin@demo.local` or `crew@demo.local`, password `demo1234`.
 When someone clicks **Export to Google Sheets**, Google asks them once to allow access. The sheet is created in that person's own Drive.
 
 ### 4. Add your crew
-Go to **Users → + New user**. Enter their name and email, choose a **username** (one is suggested from their name) and a **temporary password** (or press Generate). After you create the user, a ready-written email opens in Gmail or your mail app with the website link, their username and temporary password, and you press Send. The temporary password isn't stored anywhere. People can sign in with their username or their email. The first time they sign in they must choose their own password, at least 8 characters, before they can do anything else; until then the Users page shows them as *Not signed in yet*. If someone loses their password, use **Send reset** to email them a reset link. Next, open a job, click **+ Add crew**, and choose them. You can start their days from the job dates or copy the days and times from someone already on the job.
+Go to **Users → + New user**. Enter their name and email, choose a **username** (one is suggested from their name) and a **temporary password** (or press Generate). After you create the user, a ready-written email opens in Gmail or your mail app with the website link, their username and temporary password, and you press Send. The temporary password isn't stored anywhere. People can sign in with their username or their email. The first time they sign in they must choose their own password, at least 8 characters, before they can do anything else; until then the Users page shows them as *Not signed in yet*. If someone loses their password, use **Reset login** to set a new temporary password and email it to them the same way. That needs the small admin helper described in `worker/README.md`; until it's set up, Reset login emails Firebase's own reset link instead. Next, open a job, click **+ Add crew**, and choose them. You can start their days from the job dates or copy the days and times from someone already on the job.
 
 Each person should fill in **My profile & invoicing** with their FROM address, phone, invoice prefix and next number, logo URL, and the payment details box. These details go on their invoices, and only that person and admins can read them.
 
@@ -81,6 +81,7 @@ Each person should fill in **My profile & invoicing** with their FROM address, p
 | `js/report.js` | The printable hours report |
 | `js/invoice.js` | Invoice draft, stored invoice record, and the printable invoice page |
 | `js/store-firebase.js` / `js/store-local.js` | Data layer: Firebase for the live site, localStorage for demo mode |
+| `worker/` | Cloudflare Worker that lets admins reset logins; see `worker/README.md` |
 | `firestore.rules` | Who can read and write what. **This is the real security**, so keep it published |
 | `js/config.js` | Your Firebase config and Google client ID. These aren't secrets |
 
