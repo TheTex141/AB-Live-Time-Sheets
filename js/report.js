@@ -7,7 +7,7 @@ const wd = (iso) => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-GB', { w
 const dmy = (iso) => { const [y, m, d] = iso.split('-'); return `${d}/${m}/${y.slice(2)}`; };
 
 /**
- * @param {object} o  { a, job, user, company, opts: { money, notes, signature, from, to } }
+ * @param {object} o  { a, job, user, company, opts: { money, notes, from, to } }
  */
 export function hoursReportHtml({ a, job, user, company = 'AB LIVE', opts = {} }) {
   const cur = job.currency || 'EUR';
@@ -52,7 +52,7 @@ export function hoursReportHtml({ a, job, user, company = 'AB LIVE', opts = {} }
       body += `<tr class="sub"><td colspan="4">Week ${w + 1}</td><td class="num">${fmtHours(mins)}</td><td class="num">${ot || ''}</td>${showMoney ? `<td class="num">${money(wr.reduce((s, r) => s + r.pay, 0), cur)}</td><td class="num">${money(wr.reduce((s, r) => s + r.t1Amt + r.t2Amt, 0), cur)}</td>` : ''}${showNotes ? '<td></td>' : ''}</tr>`;
     }
   }
-  const rules = { otThreshold: 10, tier1Hours: 2, tier1Mult: 1.5, tier2Mult: 2, ...(a.rules || {}) };
+  const rules = { otThreshold: 10, ...(a.rules || {}) };
   const tiles = [
     ['Total hours', fmtHours(t.minutes)],
     ['Days', `${t.daysWorked}`, `${worked} worked · ${t.travelDays} travel${t.darkDays ? ` · ${t.darkDays} dark` : ''}`],
@@ -60,7 +60,6 @@ export function hoursReportHtml({ a, job, user, company = 'AB LIVE', opts = {} }
     ...(showMoney ? [['Total', money(t.base + t.ot, cur), `${money(t.base, cur)} days + ${money(t.ot, cur)} OT`]] : []),
   ];
   const generated = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
-  const sig = opts.signature !== false;
 
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>Hours report · ${esc(job.name)} · ${esc(user?.name || '')}</title>
@@ -110,11 +109,6 @@ export function hoursReportHtml({ a, job, user, company = 'AB LIVE', opts = {} }
   tr.sub td.num { font: 600 11.5px 'JetBrains Mono', monospace; }
   tfoot td { border-top: 2px solid #14171C; border-bottom: 0; font-weight: 700; padding-top: 8px; }
   tfoot td.label { font: 800 14px 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .06em; text-transform: uppercase; }
-  .foot { display: grid; grid-template-columns: ${sig ? '1fr 1fr' : '1fr'}; gap: 26px; margin-top: 22px; }
-  .rulesbox { font-size: 11px; color: #5A5E65; }
-  .sig { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
-  .sig div { border-bottom: 1px solid #14171C; height: 38px; }
-  .sig span { display: block; font: 600 9px 'JetBrains Mono', monospace; letter-spacing: .14em; text-transform: uppercase; color: #8A8D93; margin-top: 5px; }
   .gen { margin-top: 20px; padding-top: 10px; border-top: 1px solid #E3E5E8; font: 500 9.5px 'JetBrains Mono', monospace; color: #8A8D93; display: flex; justify-content: space-between; }
   .ctl { position: sticky; top: 0; z-index: 5; display: flex; gap: 8px; justify-content: center; padding: 10px; background: #0E1117; }
   .ctl button { font: 700 13px 'Barlow Condensed', Arial; letter-spacing: .08em; text-transform: uppercase; padding: 8px 14px; border-radius: 6px; border: 1px solid #2A2E37; background: #1A1F29; color: #fff; cursor: pointer; }
@@ -145,10 +139,6 @@ export function hoursReportHtml({ a, job, user, company = 'AB LIVE', opts = {} }
       <tfoot><tr><td class="label" colspan="4">Total</td><td class="num">${fmtHours(t.minutes)}</td><td class="num">${otTotal || ''}</td>
         ${showMoney ? `<td class="num">${money(t.base, cur)}</td><td class="num">${money(t.ot, cur)}</td>` : ''}${showNotes ? '<td></td>' : ''}</tr></tfoot>
     </table>
-    <div class="foot">
-      <div class="rulesbox">Hours are finish minus start; a finish after midnight counts into the next day. Overtime is counted after ${esc(rules.otThreshold)} hours per working day${rules.otRounding === 'exact' ? '' : ', per started hour'}; travel and dark days carry no overtime.${showMoney ? ` Overtime is paid at ×${esc(rules.tier1Mult)} for the first ${esc(rules.tier1Hours)} hours and ×${esc(rules.tier2Mult)} after, based on the day rate ÷ ${esc(rules.otBaseHours || 10)}.` : ''}</div>
-      ${sig ? `<div class="sig"><div></div><div></div><span>Crew signature &amp; date</span><span>Approved by &amp; date</span></div>` : ''}
-    </div>
     <div class="gen"><span>${esc(company)} · Timesheets</span><span>Generated ${esc(generated)}</span></div>
   </div>
 </div></body></html>`;

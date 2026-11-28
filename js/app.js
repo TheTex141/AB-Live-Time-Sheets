@@ -609,16 +609,15 @@ async function pageAssignment(main, id, tabArg) {
     const cb = (on, label) => { const i = h('input', { type: 'checkbox', checked: on }); return [i, h('label.check', i, label)]; };
     const [money_, moneyL] = cb(false, 'Show pay amounts (day rates and overtime)');
     const [notes_, notesL] = cb(true, 'Show day notes');
-    const [sig_, sigL] = cb(true, 'Add signature lines (crew + approved by)');
     let win = null;
     const ok = await modal('Hours report', [
       h('p.muted', { style: { margin: 0 } }, 'A clean record of the hours worked, for sending with your invoice as proof. It opens as a page you can save as a PDF.'),
-      h('div.grid2', field('From', from), field('To', to)), moneyL, notesL, sigL,
+      h('div.grid2', field('From', from), field('To', to)), moneyL, notesL,
     ], [{ label: 'Cancel' }, { label: 'Open report', primary: true, run: () => { if (from.value && to.value && to.value < from.value) throw new Error('"To" is before "From"'); win = window.open('', '_blank'); return true; } }]);
     if (!ok) return;
     try {
       openHoursReport({ a: A, job, user: owner || { name: A.userName }, company: S.settings.company || 'AB LIVE',
-        opts: { from: from.value, to: to.value, money: money_.checked, notes: notes_.checked, signature: sig_.checked } }, win);
+        opts: { from: from.value, to: to.value, money: money_.checked, notes: notes_.checked } }, win);
     } catch (e) { fail(e); }
   }
   async function exportSheet() { await tryLiveRate(cur, home()); await sheetFor(buildTimesheetExport({ a: { ...A, fxRate: fx(A, job) || A.fxRate }, job, user: owner })); }
