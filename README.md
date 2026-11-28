@@ -10,6 +10,7 @@ A multi-user timesheet, overtime and invoicing site in the AB Live style. It's a
   - Overtime starts after 10 hours, with every started hour counting. The first 2 OT hours are paid at 1.5× (day rate ÷ 10) and every hour after that at 2×.
   - Totals are shown in the job currency and converted to GBP at the **live exchange rate**, or at a rate you lock.
   - Every rule can be changed per booking.
+- **Import times** brings in days and times from a spreadsheet, for when someone started a timesheet elsewhere. It's on each timesheet, for admins and for crew allowed to log their own times. It's also on each job page, where it fills several people's timesheets at once from one sheet with a name column, or applies the same days to everyone. It reads .xlsx and .csv files; for a Google Sheet, use File → Download → .xlsx. It finds the header row and columns (date, start/call, finish/wrap, type, notes, crew) automatically, including your own tracker layout, and shows a preview before anything is saved. You can update matching dates or replace all days.
 - The **Invoices** page lists every invoice created, with search and status filters (unpaid, overdue, part paid, paid). From there you can re-open an invoice as a PDF or Google Sheet, or **delete** one you don't need. Deleting an invoice puts its overtime and expenses back to "not invoiced", and if it was your most recent invoice its number is used again for the next one. You can't delete an invoice that has a payment recorded against it; remove the payment first.
 - The **hours report** is a clean A4 PDF in the AB Live style to send with an invoice as proof of hours. It shows days, start and finish times, hours, overtime, weekly subtotals and totals. You can choose a date range, and whether to include pay amounts and day notes. Open a timesheet, click **Hours report (PDF)**, then **Print / Save as PDF**.
 - **Logos:** under **My profile & invoicing → Logo**, either upload an image or paste a public image link. The logo appears on your invoices and hours reports. An uploaded logo shows on PDFs only. Google Sheets can only show a logo from a public link, for example a file in this repo such as `https://thetex141.github.io/AB-Live-Time-Sheets/assets/logo.png`.
@@ -76,6 +77,7 @@ Each person should fill in **My profile & invoicing** with their FROM address, p
 | `js/calc.js` | Hours, day rates, overtime tiers, totals and weeks. Pure functions |
 | `js/fx.js` | Live exchange rates (ECB via Frankfurter, open.er-api.com as backup), cached for an hour |
 | `js/sheets.js` | Builds the Google Sheets requests for the tracker and invoice layouts, and signs in to Google |
+| `js/importer.js` | Spreadsheet import: built-in .xlsx and .csv reader, column detection, date and time parsing |
 | `js/report.js` | The printable hours report |
 | `js/invoice.js` | Invoice draft, stored invoice record, and the printable invoice page |
 | `js/store-firebase.js` / `js/store-local.js` | Data layer: Firebase for the live site, localStorage for demo mode |

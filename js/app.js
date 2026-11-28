@@ -1,11 +1,12 @@
 /* AB LIVE Timesheets — app shell, router and pages */
 import { CONFIG } from './config.js';
-import { DAY_TYPES, CURRENCIES, totals, money, fmtHours, fmtDate, parseTime, fmtTime, dateRange, defaultRates, defaultRules, dayCalc } from './calc.js';
+import { DAY_TYPES, CURRENCIES, dayMinutes, totals, money, fmtHours, fmtDate, parseTime, fmtTime, dateRange, defaultRates, defaultRules, dayCalc } from './calc.js';
 import { createLocalStore } from './store-local.js';
 import { buildTimesheetExport, buildInvoiceExport, createGoogleSheet } from './sheets.js';
 import { draftInvoice, invoiceRecord, openInvoiceWindow } from './invoice.js';
 import { tryLiveRate, cachedRate } from './fx.js';
 import { openHoursReport } from './report.js';
+import { readSpreadsheet, detect, rowsToDays, mergeDays, matchCrew, FIELD_LABELS } from './importer.js';
 
 // ───────────────────────────── tiny DOM helpers
 function h(sel, ...args) {
@@ -293,7 +294,7 @@ async function pageJob(main, jobId) {
   head(main, {
     crumbs: [['Jobs', '#/'], [job.name]], eyebrow: [job.billTo?.name, job.location].filter(Boolean).join(' · ') || 'Job',
     title: job.name, sub: h('span.row', statusChip(job.status), h('span.mono', `${job.start ? fmtDate(job.start, 'short') : '—'} → ${job.end ? fmtDate(job.end, 'short') : '—'}`), job.projectCode ? h('span.mono.muted', job.projectCode) : null),
-    actions: [h('button.btn', { onclick: () => editJob(job) }, 'Edit job'), h('button.btn.primary', { onclick: () => addCrew(job, as, users) }, '+ Add crew'),
+    actions: [h('button.btn', { onclick: () => editJob(job) }, 'Edit job'), h('button.btn', { disabled: !as.length, title: as.length ? '' : 'Add crew first', onclick: async () => { if (await importTimes({ job, targets: rows.map(({ a, u }) => ({ a, user: u || { id: a.userId, name: a.userName } })) })) route(); } }, 'Import times'), h('button.btn.primary', { onclick: () => addCrew(job, as, users) }, '+ Add crew'),
       h('button.btn.ghost.danger', { onclick: async () => { if (await confirmBox(`Delete "${job.name}" and all ${as.length} timesheets on it? This can't be undone.`, 'Delete', true)) { await S.store.deleteJob(job.id); toast('Job deleted'); go('#/'); } } }, 'Delete')],
   });
   main.append(h('div.tiles', tile('Crew', rows.length), tile('Hours logged', fmtHours(s('minutes'))), tile('Day rates', money(s('base'), cur)), tile('Overtime', money(s('ot'), cur)),
@@ -445,7 +446,11 @@ async function pageAssignment(main, id, tabArg) {
     }
     const t = totals(A);
     body.replaceChildren(h('div.panel',
-      h('div.panel-h', h('h3', 'Main time sheet'), canDays ? h('button.btn.sm', { onclick: addDay }, '+ Add day') : null),
+      h('div.panel-h', h('h3', 'Main time sheet'), canDays ? h('button.btn.sm', { onclick: async () => {
+        if (S.dirty) { toast('Save your changes first', 'err'); return; }
+        const res = await importTimes({ job, targets: [{ a: A, user: owner || { id: A.userId, name: A.userName } }], single: true });
+        if (res) { const fresh = await S.store.getAssignment(A.id); Object.assign(A, fresh); renderBody(); }
+      } }, 'Import times') : null, canDays ? h('button.btn.sm', { onclick: addDay }, '+ Add day') : null),
       A.days.length ? h('div.tbl-wrap', h('table.t', h('thead', h('tr', ['Date', 'Type of day', 'Start', 'Finish', 'Hours', 'Pay', 'OT hrs', 'Notes', canDays ? '' : null].filter((x) => x !== null).map((x, i) => h('th' + ([4, 5, 6].includes(i) ? '.num' : ''), x)))), rowsBody, foot))
         : h('div.empty', 'No days yet.' + (canDays ? ' Add the first one.' : '')),
       h('p.hint', { style: { marginTop: '10px' } }, 'Times are 24-hour (9:00, 21:46). A finish earlier than the start counts as past midnight. Travel and dark days are paid at their own rate and never earn overtime.'),
@@ -505,7 +510,7 @@ async function pageAssignment(main, id, tabArg) {
     const homeSel = h('select.i', { disabled: ro, onchange: async () => { A.homeCurrency = homeSel.value; setDirty(); await tryLiveRate(cur, home()); renderBody(); } }, curOpts(home()));
     const role = inp(A.role, { readonly: ro, oninput: () => { A.role = role.value; setDirty(); } });
     const selfLog = h('input', { type: 'checkbox', checked: !!A.crewCanEdit, disabled: ro, onchange: (e) => { A.crewCanEdit = e.target.checked; setDirty(); } });
-    body.replaceChildren(
+    body.replaceChildren(...[
       h('div.panel', h('div.panel-h', h('h3', 'Pay')),
         h('div.grid3', field('Role', role, 'Used in invoice line descriptions'), field(`Day rate (${cur})`, dayRate), field('Discount', n(A, 'discount'), 'Taken off the grand total'))),
       h('div.panel', h('div.panel-h', h('h3', 'Rate per type of day'), admin ? half : null),
@@ -514,7 +519,7 @@ async function pageAssignment(main, id, tabArg) {
         h('div.grid3', field('OT starts after (hrs)', n(rules, 'otThreshold')), field('Hourly base = day rate ÷', n(rules, 'otBaseHours'), 'e.g. 10 → €450 day = €45/hr'), field('Rounding', rounding),
           field('First tier (hrs)', n(rules, 'tier1Hours')), field('First tier ×', n(rules, 'tier1Mult')), field('After tier ×', n(rules, 'tier2Mult')))),
       currencyPanel(ro, homeSel),
-      admin ? h('div.panel', h('label.check', selfLog, `Let ${owner?.name || 'this person'} log their own start and finish times`)) : null);
+      admin ? h('div.panel', h('label.check', selfLog, `Let ${owner?.name || 'this person'} log their own start and finish times`)) : null].filter(Boolean));
   }
 
   function currencyPanel(ro, homeSel) {
@@ -794,6 +799,101 @@ async function pageInvoices(main) {
   main.append(h('div.row', { style: { marginBottom: '14px' } }, q, stSel, crewSel), tilesBox, tableBox);
   draw();
 }
+
+/** Import days/times from a spreadsheet into one timesheet, or into several on a job (matched by a crew-name column). */
+async function importTimes({ job, targets, single }) {
+  let sheets = null, sheetIdx = 0, headerRow = -1, map = {}, mode = 'merge', target = single ? targets[0].a.id : 'byName', fileName = '';
+  const body = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } });
+  const fileInput = h('input', { type: 'file', accept: '.xlsx,.xlsm,.csv,.tsv,.txt', style: { display: 'none' }, onchange: async () => {
+    const f = fileInput.files[0]; if (!f) return;
+    try {
+      sheets = (await readSpreadsheet(f)).filter((s) => s.rows.length);
+      if (!sheets.length) throw new Error('That file has no rows');
+      fileName = f.name;
+      // pick the first sheet that has a recognisable header (e.g. "Main Time Sheet" in your tracker)
+      sheetIdx = Math.max(0, sheets.findIndex((sh) => detect(sh.rows).headerRow >= 0));
+      redetect(); draw();
+    } catch (e) { fail(e); }
+  } });
+  const redetect = () => { const d = detect(sheets[sheetIdx].rows); headerRow = d.headerRow; map = { ...d.map }; if (!single) target = map.crew !== undefined ? 'byName' : 'all'; };
+  const people = targets.map((t) => ({ id: t.a.id, name: t.user?.name || t.a.userName || '', email: t.user?.email || '' }));
+  const plan = () => {
+    const rows = sheets[sheetIdx].rows; if (headerRow < 0) return null;
+    const { days, skipped } = rowsToDays(rows, headerRow, map);
+    const per = {}; const unmatched = new Set();
+    for (const d of days) {
+      let ids;
+      if (single) ids = [targets[0].a.id];
+      else if (target === 'all') ids = targets.map((t) => t.a.id);
+      else if (target === 'byName') { const m = matchCrew(d.crew, people); if (!m) { unmatched.add(d.crew || '(blank name)'); continue; } ids = [m.id]; }
+      else ids = [target];
+      for (const id of ids) (per[id] = per[id] || []).push(d);
+    }
+    const results = targets.filter((t) => per[t.a.id]).map((t) => ({ t, ...mergeDays(t.a.days || [], per[t.a.id], mode), incoming: per[t.a.id] }));
+    return { days, skipped, unmatched: [...unmatched], results };
+  };
+  const draw = () => {
+    if (!sheets) {
+      body.replaceChildren(
+        h('p', { style: { margin: 0 } }, single ? 'Bring in days and times from a spreadsheet, for example a timesheet started in Excel or Google Sheets.' : 'Bring in days and times for the crew on this job from one spreadsheet. Add a column with each person\'s name to fill several timesheets at once.'),
+        h('div.banner.info', 'Works with .xlsx and .csv files. For a Google Sheet, use File → Download → Microsoft Excel (.xlsx). Your own tracker layout (Date, Start, Finish, Type of day) is recognised automatically.'),
+        h('div', h('button.btn.primary', { onclick: () => fileInput.click() }, 'Choose file…'), fileInput));
+      return;
+    }
+    const rows = sheets[sheetIdx].rows;
+    const width = Math.max(0, ...rows.slice(0, 60).map((r) => r.length));
+    const colName = (c) => { const hdr = headerRow >= 0 ? String(rows[headerRow]?.[c] ?? '').trim() : ''; let L = ''; let n = c + 1; while (n) { L = String.fromCharCode(65 + ((n - 1) % 26)) + L; n = Math.floor((n - 1) / 26); } return hdr ? `${L} · ${hdr}` : `Column ${L}`; };
+    const fieldSel = (k) => h('select.i', { onchange: (e) => { map[k] = e.target.value === '' ? undefined : +e.target.value; draw(); } },
+      h('option', { value: '' }, '— not in sheet —'), Array.from({ length: width }, (_, c) => h('option', { value: c, selected: map[k] === c }, colName(c))));
+    const headerSel = h('select.i', { onchange: (e) => { headerRow = +e.target.value; map = { ...detectFromRow(rows, headerRow) }; draw(); } },
+      h('option', { value: -1, selected: headerRow < 0 }, 'Pick the row with the column titles…'),
+      rows.slice(0, 25).map((r, i) => h('option', { value: i, selected: i === headerRow }, `Row ${i + 1}: ${(r || []).filter((v) => v !== '' && v !== undefined).slice(0, 5).join(' | ').slice(0, 70)}`)));
+    const pl = plan();
+    const targetSel = single ? null : h('select.i', { onchange: (e) => { target = e.target.value; draw(); } },
+      map.crew !== undefined ? h('option', { value: 'byName', selected: target === 'byName' }, 'Match each row to crew by the name column') : null,
+      h('option', { value: 'all', selected: target === 'all' }, 'Everyone on this job (same days and times)'),
+      targets.map((t) => h('option', { value: t.a.id, selected: target === t.a.id }, `Only ${t.user?.name || t.a.userName}`)));
+    const fieldsGrid = h('div.grid3', ['date', 'start', 'finish', 'type', 'notes', 'ot', ...(single ? [] : ['crew'])].map((k) => field(FIELD_LABELS[k] + (k === 'date' ? ' *' : ''), fieldSel(k))));
+    let preview = null, summary = null;
+    if (!pl) summary = h('div.banner', 'I couldn\'t find a header row with a Date column. Pick the row with the column titles above.');
+    else if (!pl.days.length) summary = h('div.banner', 'No rows with a readable date were found under that header. Check the Date column choice.');
+    else {
+      const add = pl.results.reduce((s, r) => s + r.added, 0), upd = pl.results.reduce((s, r) => s + r.updated, 0), same = pl.results.reduce((s, r) => s + r.same, 0);
+      summary = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
+        h('div.row', h('span.chip.good', `${add} new day${add === 1 ? '' : 's'}`), h('span.chip.info', `${upd} updated`), same ? h('span.chip.dim', `${same} unchanged`) : null,
+          pl.skipped.length ? h('span.chip.warn', `${pl.skipped.length} row${pl.skipped.length === 1 ? '' : 's'} skipped`) : null,
+          !single ? h('span.muted.small', `→ ${pl.results.length} timesheet${pl.results.length === 1 ? '' : 's'}: ${pl.results.map((r) => r.t.user?.name || r.t.a.userName).join(', ')}`) : null),
+        pl.unmatched.length ? h('div.banner', `No crew member on this job matches: ${pl.unmatched.join(', ')}. Those rows will be left out. Add them to the job first, or fix the names in the sheet.`) : null,
+        pl.skipped.length ? h('details', h('summary.muted.small', { style: { cursor: 'pointer' } }, 'Show skipped rows'), h('div.small.muted', pl.skipped.slice(0, 40).map((x) => h('div', `Row ${x.row}: ${x.reason}`)))) : null);
+      const shown = pl.days.slice(0, 80);
+      preview = h('div.tbl-wrap', { style: { maxHeight: '280px', overflow: 'auto' } }, h('table.t', h('thead', h('tr', ['Date', single ? null : 'Crew', 'Type', 'Start', 'Finish', 'Hours', 'Notes'].filter((x) => x !== null).map((x) => h('th', x)))),
+        h('tbody', shown.map((d) => { const mins = dayMinutes(d); return h('tr' + (d.type === 'Travel' || d.type === 'Dark' ? '.travel' : ''),
+          h('td.mono', fmtDate(d.date, 'short')), single ? null : h('td', target === 'all' ? 'Everyone' : target !== 'byName' ? (people.find((x) => x.id === target)?.name || '') : (matchCrew(d.crew, people) ? d.crew : h('span.warn-t', `${d.crew || '(blank)'} — no match`))), h('td', d.type || h('span.muted', 'keep / Live')),
+          h('td.mono', d.start || '—'), h('td.mono', d.finish || '—'), h('td.num', mins === null ? '' : fmtHours(mins)), h('td.small', d.notes || '')); }))));
+    }
+    body.replaceChildren(...[
+      h('div.row', h('span.strong', fileName), h('button.btn.sm.ghost', { onclick: () => fileInput.click() }, 'Choose a different file'), fileInput),
+      sheets.length > 1 ? field('Sheet', h('select.i', { onchange: (e) => { sheetIdx = +e.target.value; redetect(); draw(); } }, sheets.map((sh, i) => h('option', { value: i, selected: i === sheetIdx }, sh.name)))) : null,
+      field('Header row', headerSel), fieldsGrid,
+      single ? null : field('Apply to', targetSel),
+      field('How to combine', h('select.i', { onchange: (e) => { mode = e.target.value; draw(); } },
+        h('option', { value: 'merge', selected: mode === 'merge' }, 'Update matching dates and add new ones (keep the rest)'),
+        h('option', { value: 'replace', selected: mode === 'replace' }, 'Replace all days with the sheet\'s days'))),
+      summary, preview].filter(Boolean));
+  };
+  draw();
+  return modal(single ? 'Import times' : `Import times · ${job.name}`, body, [{ label: 'Cancel' }, {
+    label: 'Import', primary: true, run: async () => {
+      const pl = sheets && plan();
+      if (!pl || !pl.results.length) throw new Error(sheets ? 'Nothing to import yet — check the columns above' : 'Choose a file first');
+      if (mode === 'replace' && !(await confirmBox(`Replace all days on ${pl.results.length} timesheet${pl.results.length === 1 ? '' : 's'} with the ones from the sheet? Days not in the sheet will be removed.`, 'Replace', true))) return false;
+      for (const r of pl.results) { const fresh = (await S.store.getAssignment(r.t.a.id)) || r.t.a; const merged = mergeDays(fresh.days || [], r.incoming, mode); await S.store.saveAssignment({ ...fresh, days: merged.days }); }
+      toast(`Imported into ${pl.results.length} timesheet${pl.results.length === 1 ? '' : 's'}`, 'ok');
+      return true;
+    },
+  }], { wide: true });
+}
+function detectFromRow(rows, r) { const d = detect([rows[r] || []]); return d.headerRow === 0 ? d.map : {}; }
 
 function kv(pairs) { return h('table.t', { style: { fontSize: '14px' } }, h('tbody', pairs.map(([k, v]) => h('tr', h('td.muted', k), h('td.num', v))))); }
 
