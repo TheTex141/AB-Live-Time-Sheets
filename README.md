@@ -1,1 +1,95 @@
-# AB-Live-Time-Sheets
+# AB LIVE · Timesheets
+
+A multi-user timesheet, overtime and invoicing site in the AB Live style. It's a static site for **GitHub Pages**, and **Firebase** (free Spark plan) stores the logins and data. Nothing needs a server, and Firebase's free tier doesn't go to sleep when nobody is using it, so the site is always available.
+
+- **Admins** create jobs and add crew to them. They enter or adjust days, times, rates and overtime rules, and record payments.
+- **Crew** sign in and see only their own jobs and timesheets. They can generate their own invoices. On any booking, an admin can let that person log their own start and finish times.
+- The **calculations** match the Dreamhack tracker:
+  - Hours are finish minus start, and a finish after midnight still counts.
+  - Each type of day has its own rate. Travel and Dark days default to half the day rate.
+  - Overtime starts after 10 hours, with every started hour counting. The first 2 OT hours are paid at 1.5× (day rate ÷ 10) and every hour after that at 2×.
+  - Totals are shown in the job currency and converted to GBP at the **live exchange rate**, or at a rate you lock.
+  - Every rule can be changed per booking.
+- The **Google Sheets export** creates a real Google Sheet with the same four tabs, colours, Oswald font, merges and live formulas as the tracker: *Main Time Sheet · Final Result Pre OT · OT Calc · FINAL MATH*.
+- The **invoice generator** uses the EFG invoice layout. It opens a print-ready page (Save as PDF), and it can also create the invoice as a Google Sheet. The invoice number goes up automatically, and overtime included in an invoice is ticked off as invoiced.
+
+## Try it now (demo mode)
+
+With `js/config.js` left as it is, the site runs in **demo mode**. Everything is stored in your browser only, and it comes with a sample job.
+
+```
+cd AB-Live-Time-Sheets
+python3 -m http.server 8080      # or any static server
+# open http://localhost:8080
+```
+
+Sign in as `admin@demo.local` or `crew@demo.local`, password `demo1234`.
+
+## Go live: about 20 minutes, one time only
+
+### 1. Put it on GitHub Pages
+1. The code lives in `TheTex141/AB-Live-Time-Sheets`.
+2. In the repo, open **Settings → Pages**. Set Source to **Deploy from a branch**, Branch to `main`, and folder to `/ (root)`.
+3. Your site will be at `https://thetex141.github.io/AB-Live-Time-Sheets/`.
+
+> GitHub Pages on a **private** repo needs a paid GitHub plan. A public repo is fine: no data or bank details live in the repo, only the code. Your data stays in Firebase behind the security rules.
+
+### 2. Create the Firebase project (free)
+1. Go to <https://console.firebase.google.com> → **Add project**. You can turn Analytics off.
+2. Open **Build → Authentication → Get started** and enable **Email/Password**.
+3. Under **Authentication → Settings → Authorized domains**, add `thetex141.github.io`.
+4. Open **Build → Firestore Database → Create database**, choose **production mode**, and pick a location near you (e.g. `europe-west2` London).
+5. Under **Firestore → Rules**, delete what's there, paste in the whole of `firestore.rules`, and press **Publish**.
+6. Go to **Project settings (⚙) → Your apps → Web (</>)** and register an app. Copy the `firebaseConfig` object.
+7. Paste it into `js/config.js` in place of `firebase: null`:
+   ```js
+   firebase: {
+     apiKey: '…', authDomain: '…', projectId: '…', storageBucket: '…', messagingSenderId: '…', appId: '…',
+   },
+   ```
+8. Commit and push. Open the site, and the first screen asks you to **create the admin account**. Only the very first person can do this.
+
+### 3. Turn on Google Sheets export
+1. Go to <https://console.cloud.google.com> and select the **same project** Firebase created. It has the same name.
+2. Under **APIs & Services → Library**, enable the **Google Sheets API**.
+3. Under **APIs & Services → OAuth consent screen**, choose External, fill in the app name and your email, and save. Then press **Publish app**. The only permission the site asks for is `drive.file`, which lets it see just the files it creates, so Google doesn't need to review the app.
+4. Go to **APIs & Services → Credentials → Create credentials → OAuth client ID → Web application**.
+   Under **Authorized JavaScript origins**, add `https://thetex141.github.io`, plus `http://localhost:8080` if you test locally.
+5. Copy the client ID into `js/config.js` → `googleClientId`, then commit and push.
+
+When someone clicks **Export to Google Sheets**, Google asks them once to allow access. The sheet is created in that person's own Drive.
+
+### 4. Add your crew
+Go to **Users → + New user**. The person gets an email with a link to set their password. Next, open a job, click **+ Add crew**, and choose them. You can start their days from the job dates or copy the days and times from someone already on the job.
+
+Each person should fill in **My profile & invoicing** with their FROM address, phone, invoice prefix and next number, logo URL, and the payment details box. These details go on their invoices, and only that person and admins can read them.
+
+## How the pieces fit
+
+| File | What it does |
+|---|---|
+| `index.html`, `css/app.css` | Page shell and the AB Live look: near-black canvas with blue glow, red LIVE tag, Barlow Condensed, mono figures |
+| `js/app.js` | All screens: jobs, job, timesheet tabs, users, clients, settings, profile |
+| `js/calc.js` | Hours, day rates, overtime tiers, totals and weeks. Pure functions |
+| `js/fx.js` | Live exchange rates (ECB via Frankfurter, open.er-api.com as backup), cached for an hour |
+| `js/sheets.js` | Builds the Google Sheets requests for the tracker and invoice layouts, and signs in to Google |
+| `js/invoice.js` | Invoice draft, stored invoice record, and the printable invoice page |
+| `js/store-firebase.js` / `js/store-local.js` | Data layer: Firebase for the live site, localStorage for demo mode |
+| `firestore.rules` | Who can read and write what. **This is the real security**, so keep it published |
+| `js/config.js` | Your Firebase config and Google client ID. These aren't secrets |
+
+**Permissions in short:**
+- Admins can read and write everything.
+- Crew can read their own bookings and the jobs they're on, and their own profile.
+- Crew can save invoices on their own bookings.
+- Crew can change days only when an admin has ticked "Let them log their own times".
+- Bank details sit in each user's profile, where only that user and admins can read them.
+
+## Notes
+- **Exchange rates are live.** Every timesheet converts using today's rate from the European Central Bank, via the free Frankfurter service. If that can't be reached, it uses open.er-api.com instead. No API key is needed, and rates are cached for an hour. The admin home and *My jobs* also show totals converted to your home currency at today's rates.
+  On any timesheet, under **Rates & rules → Currency**, you can press **Lock today's rate** to fix the rate, for example once the client has paid. You can also untick live and type a rate by hand. If both rate services are unreachable, the app falls back to the fixed rate and labels it *Offline*.
+  In the exported Google Sheet, live bookings use a `GOOGLEFINANCE("CURRENCY:EURGBP")` formula, with today's rate as a fallback. Locked bookings write the fixed rate instead.
+  The original tracker's FINAL MATH tab used the USD→GBP rate by mistake. This version uses the right pair.
+- **OT rounding** defaults to "every started hour", like the sheet (12:46 worked = 3 OT hours). You can change it per booking to half hour, quarter hour, nearest hour, exact, or whole hours only. Any day can also be overridden by hand.
+- To **remove a login completely**, use Firebase console → Authentication. **Disable** in the app blocks sign-in but keeps the timesheets.
+- The **Firebase free tier** allows 50k reads and 20k writes a day, which is far more than a crew of dozens will use.

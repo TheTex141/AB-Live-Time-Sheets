@@ -1,0 +1,140 @@
+/* Demo store — keeps everything in this browser's localStorage.
+   Same interface as store-firebase.js so the app can run with no backend configured. */
+const KEY = 'ablive-ts-demo-v1';
+const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+
+function load() {
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) return s; } catch (e) { /* ignore */ }
+  return null;
+}
+function save(db) { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) { /* storage full / blocked */ } }
+const clone = (x) => (x === undefined ? x : JSON.parse(JSON.stringify(x)));
+
+function seed() {
+  const admin = { id: 'demo-admin', email: 'admin@demo.local', name: 'Demo Admin', role: 'admin', active: true, password: 'demo1234',
+    billing: { legalName: 'Demo Admin', lines: 'AB LIVE\nBristol\nUnited Kingdom', phone: '+44 0000 000000', email: 'admin@demo.local',
+      notes: 'Important Information\n\nPlease pay by bank transfer in the stated currency.\n\nBank Transfer:\nName: Demo Admin\nSort Code: 00-00-00\nAccount Number: 00000000\n\nThank you', invoicePrefix: '', nextInvoiceNo: 261, homeCurrency: 'GBP' } };
+  const crew = { id: 'demo-crew', email: 'crew@demo.local', name: 'Sam Crew', role: 'crew', active: true, password: 'demo1234',
+    billing: { legalName: 'Sam Crew', lines: '1 Example Street\nBristol\nBS1 1AA', phone: '+44 0000 111111', email: 'crew@demo.local',
+      notes: 'Important Information\n\nPlease pay by bank transfer in the stated currency.\n\nBank details: (add yours in My profile)\n\nThank you', invoicePrefix: 'SC-', nextInvoiceNo: 1, homeCurrency: 'GBP' } };
+  const job = { id: 'job-demo', name: 'Demo Esports Stockholm', role: 'Broadcast Engineer', status: 'live', currency: 'EUR', location: 'Stockholm',
+    start: '2026-11-21', end: '2026-11-30', projectCode: 'DEMO-001', po: '',
+    billTo: { name: 'Demo Events AB', lines: 'Company reg. nr.: 000000-0000\nExample Street 1\nSE-111 11 Stockholm\nCountry: Sweden' },
+    createdAt: Date.now() };
+  const D = (date, type, start = '', finish = '', extra = {}) => ({ date, type, start, finish, ...extra });
+  const days = [D('2026-11-21', 'Travel'), D('2026-11-22', 'Setup', '9:00', '19:00'), D('2026-11-23', 'Setup', '9:00', '21:46'),
+    D('2026-11-24', 'Rehearsal', '9:00', '21:52'), D('2026-11-25', 'Rehearsal', '8:00', '22:13'), D('2026-11-26', 'Rehearsal', '9:00', '20:57'),
+    D('2026-11-27', 'Live', '8:30', '', { otOverride: 5 }), D('2026-11-28', 'Live'), D('2026-11-29', 'Live'), D('2026-11-30', 'Travel')];
+  const mk = (u, rate) => ({ id: `${job.id}_${u.id}`, jobId: job.id, userId: u.id, userName: u.name, role: job.role, dayRate: rate,
+    rates: { Travel: rate / 2, Dark: rate / 2, Setup: rate, Rehearsal: rate, Live: rate, Derig: rate },
+    rules: { otThreshold: 10, otBaseHours: 10, tier1Hours: 2, tier1Mult: 1.5, tier2Mult: 2, otRounding: 'up' },
+    fxRate: 0.83595, homeCurrency: 'GBP', crewCanEdit: false, days: clone(days), expenses: [], invoices: [], payments: [], otInvoiced: {}, discount: 0, updatedAt: Date.now() });
+  return {
+    settings: { company: 'AB LIVE', tagline: 'Timesheets', homeCurrency: 'GBP', defaultRules: { otThreshold: 10, otBaseHours: 10, tier1Hours: 2, tier1Mult: 1.5, tier2Mult: 2, otRounding: 'up' } },
+    users: { [admin.id]: admin, [crew.id]: crew },
+    clients: { 'cl-demo': { id: 'cl-demo', name: 'Demo Events AB', lines: job.billTo.lines } },
+    jobs: { [job.id]: job },
+    assignments: { [`${job.id}_${admin.id}`]: mk(admin, 450), [`${job.id}_${crew.id}`]: mk(crew, 400) },
+    session: null,
+  };
+}
+
+export function createLocalStore() {
+  let db = load() || seed();
+  save(db);
+  let listener = null;
+  const me = () => (db.session ? db.users[db.session] : null);
+  const strip = (u) => { if (!u) return u; const { password, ...rest } = u; return clone(rest); };
+  const requireAdmin = () => { if (me()?.role !== 'admin') throw new Error('Admins only'); };
+  const touch = () => save(db);
+
+  return {
+    mode: 'demo',
+    async init() { return true; },
+    onAuth(cb) { listener = cb; setTimeout(() => cb(strip(me())), 0); },
+    async needsSetup() { return false; },
+    async signIn(email, password) {
+      const u = Object.values(db.users).find((x) => x.email.toLowerCase() === String(email).trim().toLowerCase());
+      if (!u || u.password !== password) throw new Error('Wrong email or password');
+      if (!u.active) throw new Error('This account has been disabled');
+      db.session = u.id; touch(); listener?.(strip(u));
+    },
+    async signOut() { db.session = null; touch(); listener?.(null); },
+    async resetPassword() { throw new Error('Password reset emails are not sent in demo mode. Demo passwords are demo1234.'); },
+    async changePassword(pw) { const u = me(); if (!u) throw new Error('Not signed in'); u.password = pw; touch(); },
+    async resetDemo() { localStorage.removeItem(KEY); db = seed(); save(db); },
+
+    async getSettings() { return clone(db.settings); },
+    async saveSettings(s) { requireAdmin(); db.settings = { ...db.settings, ...clone(s) }; touch(); },
+
+    async getUser(id) { return strip(db.users[id]); },
+    async listUsers() { requireAdmin(); return Object.values(db.users).map(strip).sort((a, b) => a.name.localeCompare(b.name)); },
+    async createUser({ email, name, role }) {
+      requireAdmin();
+      if (Object.values(db.users).some((u) => u.email.toLowerCase() === email.toLowerCase())) throw new Error('That email already has an account');
+      const id = 'u-' + uid();
+      db.users[id] = { id, email, name, role: role || 'crew', active: true, password: 'demo1234', billing: { legalName: name, homeCurrency: db.settings.homeCurrency || 'GBP', nextInvoiceNo: 1 } };
+      touch();
+      return { id, note: 'Demo account created with password demo1234.' };
+    },
+    async updateUser(id, patch) {
+      const u = db.users[id]; if (!u) throw new Error('No such user');
+      if (me()?.role !== 'admin') {
+        if (id !== me()?.id) throw new Error('Not allowed');
+        if (['role', 'active', 'email'].some((k) => k in patch)) throw new Error('Not allowed');
+      }
+      Object.assign(u, clone(patch)); touch();
+    },
+    async deleteUser(id) { requireAdmin(); delete db.users[id]; touch(); },
+
+    async listClients() { requireAdmin(); return Object.values(db.clients).map(clone).sort((a, b) => a.name.localeCompare(b.name)); },
+    async saveClient(c) { requireAdmin(); const id = c.id || 'cl-' + uid(); db.clients[id] = { ...clone(c), id }; touch(); return id; },
+    async deleteClient(id) { requireAdmin(); delete db.clients[id]; touch(); },
+
+    async listJobs() {
+      const u = me(); if (!u) return [];
+      if (u.role === 'admin') return Object.values(db.jobs).map(clone);
+      const ids = new Set(Object.values(db.assignments).filter((a) => a.userId === u.id).map((a) => a.jobId));
+      return Object.values(db.jobs).filter((j) => ids.has(j.id)).map(clone);
+    },
+    async getJob(id) {
+      const u = me(); const j = db.jobs[id]; if (!j || !u) return null;
+      if (u.role !== 'admin' && !db.assignments[`${id}_${u.id}`]) throw new Error('Not allowed');
+      return clone(j);
+    },
+    async saveJob(j) { requireAdmin(); const id = j.id || 'job-' + uid(); db.jobs[id] = { ...clone(j), id, createdAt: j.createdAt || Date.now() }; touch(); return id; },
+    async deleteJob(id) {
+      requireAdmin(); delete db.jobs[id];
+      for (const k of Object.keys(db.assignments)) if (db.assignments[k].jobId === id) delete db.assignments[k];
+      touch();
+    },
+
+    async listAssignments({ jobId, userId } = {}) {
+      const u = me(); if (!u) return [];
+      let xs = Object.values(db.assignments);
+      if (u.role !== 'admin') xs = xs.filter((a) => a.userId === u.id);
+      if (jobId) xs = xs.filter((a) => a.jobId === jobId);
+      if (userId) xs = xs.filter((a) => a.userId === userId);
+      return xs.map(clone);
+    },
+    async getAssignment(id) {
+      const u = me(); const a = db.assignments[id]; if (!a || !u) return null;
+      if (u.role !== 'admin' && a.userId !== u.id) throw new Error('Not allowed');
+      return clone(a);
+    },
+    async saveAssignment(a) {
+      const u = me(); if (!u) throw new Error('Not signed in');
+      const id = a.id || `${a.jobId}_${a.userId}`;
+      const prev = db.assignments[id];
+      if (u.role !== 'admin') {
+        if (!prev || prev.userId !== u.id) throw new Error('Not allowed');
+        const allowed = new Set(['invoices', 'otInvoiced', 'updatedAt', 'updatedBy', ...(prev.crewCanEdit ? ['days'] : [])]);
+        for (const k of new Set([...Object.keys(prev), ...Object.keys(a)])) {
+          if (!allowed.has(k) && JSON.stringify(prev[k]) !== JSON.stringify(a[k])) throw new Error(`You can't change ${k}`);
+        }
+      }
+      db.assignments[id] = { ...clone(a), id, updatedAt: Date.now(), updatedBy: u.id }; touch(); return id;
+    },
+    async deleteAssignment(id) { requireAdmin(); delete db.assignments[id]; touch(); },
+  };
+}

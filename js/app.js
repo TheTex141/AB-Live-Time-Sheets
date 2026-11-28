@@ -1,0 +1,759 @@
+/* AB LIVE Timesheets — app shell, router and pages */
+import { CONFIG } from './config.js';
+import { DAY_TYPES, CURRENCIES, totals, money, fmtHours, fmtDate, parseTime, fmtTime, dateRange, defaultRates, defaultRules, dayCalc } from './calc.js';
+import { createLocalStore } from './store-local.js';
+import { buildTimesheetExport, buildInvoiceExport, createGoogleSheet } from './sheets.js';
+import { draftInvoice, invoiceRecord, openInvoiceWindow } from './invoice.js';
+import { tryLiveRate, cachedRate } from './fx.js';
+
+// ───────────────────────────── tiny DOM helpers
+function h(sel, ...args) {
+  const [tag, ...rest] = sel.split(/(?=[.#])/);
+  const el = document.createElement(tag || 'div');
+  for (const p of rest) { if (p[0] === '.') el.classList.add(p.slice(1)); else el.id = p.slice(1); }
+  let attrs = null;
+  if (args.length && args[0] && typeof args[0] === 'object' && !(args[0] instanceof Node) && !Array.isArray(args[0])) attrs = args.shift();
+  if (attrs) for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'value') el.value = v;
+    else if (k === 'checked') el.checked = !!v;
+    else if (k === 'html') el.innerHTML = v;
+    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  const add = (c) => { if (c === null || c === undefined || c === false) return; if (Array.isArray(c)) c.forEach(add); else el.append(c instanceof Node ? c : document.createTextNode(String(c))); };
+  args.forEach(add);
+  return el;
+}
+const $ = (s, r = document) => r.querySelector(s);
+const clone = (x) => JSON.parse(JSON.stringify(x ?? null));
+const num = (v) => { const n = parseFloat(String(v).replace(/[^\d.\-]/g, '')); return isNaN(n) ? 0 : n; };
+const todayIso = () => new Date().toISOString().slice(0, 10);
+const curOpts = (sel) => Object.keys(CURRENCIES).map((c) => h('option', { value: c, selected: c === sel }, c));
+
+function toast(msg, kind) {
+  let box = $('.toasts'); if (!box) { box = h('div.toasts'); document.body.append(box); }
+  const t = h('div.toast' + (kind ? '.' + kind : ''), msg); box.append(t);
+  setTimeout(() => t.remove(), kind === 'err' ? 7000 : 3500);
+}
+function fail(e) { console.error(e); toast(friendly(e), 'err'); }
+function friendly(e) {
+  const m = String(e?.code || e?.message || e);
+  if (/invalid-credential|wrong-password|user-not-found|invalid-login/.test(m)) return 'Wrong email or password.';
+  if (/email-already-in-use/.test(m)) return 'That email already has an account.';
+  if (/weak-password/.test(m)) return 'Password must be at least 6 characters.';
+  if (/permission-denied|insufficient permissions/i.test(m)) return 'You don\'t have permission to do that.';
+  if (/requires-recent-login/.test(m)) return 'Please sign out and in again, then retry.';
+  if (/too-many-requests/.test(m)) return 'Too many attempts — try again in a few minutes.';
+  return e?.message || m;
+}
+
+function modal(title, body, actions, { wide } = {}) {
+  return new Promise((resolve) => {
+    const close = (v) => { bg.remove(); document.removeEventListener('keydown', onKey); resolve(v); };
+    const onKey = (e) => { if (e.key === 'Escape') close(null); };
+    const foot = h('div.modal-f', actions.map((a) => h('button.btn' + (a.primary ? '.primary' : '') + (a.danger ? '.danger' : ''), {
+      onclick: async () => { if (a.run) { try { const v = await a.run(); if (v === false) return; close(v === undefined ? a.value ?? true : v); } catch (e) { fail(e); } } else close(a.value ?? null); },
+    }, a.label)));
+    const bg = h('div.modal-bg', { onmousedown: (e) => { if (e.target === bg) close(null); } },
+      h('div.modal' + (wide ? '.wide' : ''), h('div.modal-h', h('h2', title), h('button.btn.ghost.icon', { onclick: () => close(null), 'aria-label': 'Close' }, '✕')), h('div.modal-b', body), foot));
+    document.addEventListener('keydown', onKey);
+    document.body.append(bg);
+    setTimeout(() => bg.querySelector('input,select,textarea')?.focus(), 30);
+  });
+}
+const confirmBox = (msg, ok = 'OK', danger) => modal('Please confirm', h('p', msg), [{ label: 'Cancel', value: false }, { label: ok, primary: !danger, danger, value: true }]);
+
+function field(label, input, hint) { return h('label.f', label, input, hint ? h('span.hint', hint) : null); }
+function inp(value, attrs = {}) { return h('input.i', { value: value ?? '', ...attrs }); }
+
+function wordmark(cls = '') {
+  const c = (S.settings.company || 'AB LIVE').trim();
+  const m = /^(.*?)\s*(LIVE)$/i.exec(c);
+  return h('div.wordmark' + cls, h('div', h('div.wm-top', m ? [h('span', m[1]), h('span.wm-live', m[2])] : h('span', c)), h('div.wm-tag', S.settings.tagline || 'Timesheets')));
+}
+
+// ───────────────────────────── state & boot
+const S = { store: null, user: null, settings: {}, dirty: false };
+const isAdmin = () => S.user?.role === 'admin';
+
+async function boot() {
+  try {
+    if (CONFIG.firebase && CONFIG.firebase.apiKey) {
+      const { createFirebaseStore } = await import('./store-firebase.js');
+      S.store = await createFirebaseStore(CONFIG.firebase);
+    } else S.store = createLocalStore();
+    await S.store.init();
+  } catch (e) {
+    document.body.replaceChildren(h('div.login', h('div.box', h('div.panel', h('h2', 'Could not start'), h('p.err', friendly(e)), h('p.muted', 'Check js/config.js — see README.md.')))));
+    return;
+  }
+  window.addEventListener('hashchange', route);
+  window.addEventListener('beforeunload', (e) => { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
+  S.store.onAuth(async (u, msg) => {
+    S.user = u && !u.pending ? u : null;
+    if (u?.pending) { await S.store.signOut(); toast('Your login exists but has no profile yet — ask an admin to add you.', 'err'); }
+    if (msg) toast(msg, 'err');
+    if (S.user) { try { S.settings = await S.store.getSettings(); } catch (e) { S.settings = {}; } }
+    route();
+  });
+}
+
+let lastHash = location.hash;
+async function route() {
+  if (S.dirty && location.hash !== lastHash) {
+    if (!(await confirmBox('You have unsaved changes. Leave without saving?', 'Leave', true))) { history.replaceState(null, '', lastHash); return; }
+    S.dirty = false;
+  }
+  lastHash = location.hash;
+  if (!S.user) return renderLogin();
+  const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  const main = shell(parts[0] || '');
+  main.append(h('div.empty', 'Loading…'));
+  try {
+    const p = parts[0];
+    if (!p) await (isAdmin() ? pageDashboard(main) : pageMyJobs(main));
+    else if (p === 'jobs' && isAdmin()) await pageDashboard(main);
+    else if (p === 'mine') await pageMyJobs(main);
+    else if (p === 'job' && parts[1] && isAdmin()) await pageJob(main, parts[1]);
+    else if (p === 'a' && parts[1]) await pageAssignment(main, decodeURIComponent(parts[1]), parts[2]);
+    else if (p === 'users' && isAdmin()) await pageUsers(main);
+    else if (p === 'clients' && isAdmin()) await pageClients(main);
+    else if (p === 'settings' && isAdmin()) await pageSettings(main);
+    else if (p === 'profile') await pageProfile(main);
+    else main.replaceChildren(h('div.empty.big', 'Page not found.'));
+  } catch (e) { main.replaceChildren(h('div.empty.big', friendly(e))); console.error(e); }
+  window.scrollTo(0, 0);
+}
+const go = (hash) => { location.hash = hash; };
+
+function shell(active) {
+  const link = (href, label, key) => h('a' + (active === key ? '.on' : ''), { href }, label);
+  const nav = h('nav.nav',
+    isAdmin() ? [link('#/', 'Jobs', ''), link('#/mine', 'My timesheets', 'mine'), h('div.sec', 'Admin'), link('#/users', 'Users', 'users'), link('#/clients', 'Clients', 'clients'), link('#/settings', 'Settings', 'settings')]
+      : [link('#/', 'My jobs', '')],
+    h('div.sec', 'Account'), link('#/profile', 'My profile & invoicing', 'profile'));
+  const sh = h('div.shell',
+    h('aside.side', h('a', { href: '#/' }, wordmark('.sm')), nav,
+      h('div.me', h('div.n', S.user.name || S.user.email), h('div.muted', S.user.email),
+        h('div.row', { style: { marginTop: '8px' } }, h('span.chip' + (isAdmin() ? '.info' : ''), isAdmin() ? 'Admin' : 'Crew'), S.store.mode === 'demo' ? h('span.chip.warn', 'Demo') : null, h('span.spacer'),
+          h('button.btn.sm.ghost', { onclick: async () => { if (S.dirty && !(await confirmBox('Discard unsaved changes and sign out?', 'Sign out', true))) return; S.dirty = false; await S.store.signOut(); location.hash = ''; } }, 'Sign out')))),
+    h('div', h('div.topbar', h('button.btn.icon', { onclick: () => sh.classList.toggle('open'), 'aria-label': 'Menu' }, '☰'), wordmark('.sm')), h('main.main')));
+  sh.querySelector('.side').addEventListener('click', (e) => { if (e.target.closest('a')) sh.classList.remove('open'); });
+  document.body.replaceChildren(sh);
+  return sh.querySelector('main');
+}
+
+function head(main, { eyebrow, title, sub, actions, crumbs }) {
+  main.replaceChildren(
+    crumbs ? h('div.crumbs', crumbs.flatMap((c, i) => [i ? ' / ' : '', c[1] ? h('a', { href: c[1] }, c[0]) : c[0]])) : null,
+    h('div.page-head', h('div', eyebrow ? h('div.eyebrow', eyebrow) : null, h('h1', title), sub ? h('div.sub', sub) : null), h('div.spacer'), h('div.row', actions || [])));
+}
+
+// ───────────────────────────── login / first run
+async function renderLogin() {
+  const err = h('div.err');
+  let setup = false;
+  try { setup = await S.store.needsSetup(); } catch (e) { /* offline or rules not deployed */ }
+  const email = inp('', { type: 'email', autocomplete: 'username', placeholder: 'you@example.com' });
+  const pw = inp('', { type: 'password', autocomplete: setup ? 'new-password' : 'current-password' });
+  const name = inp('', { placeholder: 'Your name' });
+  const btn = h('button.btn.primary', { type: 'submit' }, setup ? 'Create admin account' : 'Sign in');
+  const form = h('form.panel', {
+    onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = ''; btn.disabled = true;
+      try {
+        if (setup) { if (!name.value.trim()) throw new Error('Enter your name'); await S.store.setupAdmin({ email: email.value.trim(), password: pw.value, name: name.value.trim() }); }
+        else await S.store.signIn(email.value, pw.value);
+      } catch (ex) { err.textContent = friendly(ex); btn.disabled = false; }
+    },
+  },
+  h('h2', setup ? 'First-time setup' : 'Sign in'),
+  setup ? h('div.banner.info', 'No admin exists yet. The account you create now becomes the admin.') : null,
+  S.store.mode === 'demo' ? h('div.banner', 'Demo mode — data is saved in this browser only. Sign in as admin@demo.local or crew@demo.local, password demo1234.') : null,
+  setup ? field('Name', name) : null, field('Email', email), field('Password', pw), err, btn,
+  !setup ? h('button.btn.ghost.sm', { type: 'button', onclick: async () => { try { if (!email.value.trim()) throw new Error('Type your email above first'); await S.store.resetPassword(email.value); toast('Password reset email sent.', 'ok'); } catch (ex) { err.textContent = friendly(ex); } } }, 'Forgot password?') : null);
+  document.body.replaceChildren(h('div.login', h('div.box', h('div', { style: { display: 'flex', justifyContent: 'center' } }, wordmark('.lg')), form)));
+  email.focus();
+}
+
+// ───────────────────────────── shared calc helpers
+function fx(a, job) {
+  const home = a.homeCurrency || 'GBP', cur = job?.currency || 'EUR';
+  if (home === cur) return 1;
+  if (a.fxLive !== false) { const c = cachedRate(cur, home); if (c) return c.rate; }
+  return Number(a.fxRate) || 0;
+}
+function fxInfo(a, job) {
+  const home = a.homeCurrency || 'GBP', cur = job?.currency || 'EUR';
+  if (home === cur) return { rate: 1, kind: 'same' };
+  const c = a.fxLive !== false ? cachedRate(cur, home) : null;
+  if (c) return { rate: c.rate, kind: 'live', date: c.date, source: c.source };
+  return { rate: Number(a.fxRate) || 0, kind: a.fxLive === false ? 'fixed' : 'offline' };
+}
+/** "≈ £12,345.00 at today's rates" for a list of [currency, amount] */
+async function approxHome(list, home) {
+  let total = 0;
+  for (const [cur, v] of list) { if (!v) continue; const r = await tryLiveRate(cur, home); if (!r) return null; total += v * r.rate; }
+  return `≈ ${money(total, home)} at today's rates`;
+}
+function statusChip(st) {
+  const map = { planning: ['Planning', 'dim'], live: ['Live', 'live'], wrapped: ['Wrapped', 'warn'], invoiced: ['Invoiced', 'info'], paid: ['Paid', 'good'] };
+  const [l, c] = map[st] || map.planning; return h('span.chip.' + c, l);
+}
+function sumByCur(list) {
+  const m = {}; for (const [cur, v] of list) m[cur] = (m[cur] || 0) + v;
+  const e = Object.entries(m).filter(([, v]) => Math.abs(v) > 0.004);
+  return e.length ? e.map(([c, v]) => money(v, c)).join(' · ') : money(0, list[0]?.[0] || 'EUR');
+}
+
+// ───────────────────────────── admin: jobs dashboard
+async function pageDashboard(main) {
+  const [jobs, as] = await Promise.all([S.store.listJobs(), S.store.listAssignments({})]);
+  const byJob = {}; as.forEach((a) => (byJob[a.jobId] = byJob[a.jobId] || []).push(a));
+  const allT = as.map((a) => [a, totals(a), jobs.find((j) => j.id === a.jobId)]);
+  head(main, { eyebrow: 'Admin', title: 'Jobs', sub: 'Every job, its crew and where the money is.', actions: [h('button.btn.primary', { onclick: () => editJob() }, '+ New job')] });
+  main.append(h('div.tiles',
+    tile('Jobs', jobs.length, `${jobs.filter((j) => j.status === 'live').length} live`),
+    tile('Crew bookings', as.length),
+    tile('Total value', sumByCur(allT.map(([, t, j]) => [j?.currency || 'EUR', t.grand]))),
+    tile('Still to invoice', sumByCur(allT.map(([, t, j]) => [j?.currency || 'EUR', t.toInvoice])), null, 'warn'),
+    tile('Unpaid', sumByCur(allT.map(([, t, j]) => [j?.currency || 'EUR', t.remaining])), null, 'hi')));
+  fillApprox(main, S.settings.homeCurrency || 'GBP', [allT.map(([, t, j]) => [j?.currency || 'EUR', t.grand]), allT.map(([, t, j]) => [j?.currency || 'EUR', t.toInvoice]), allT.map(([, t, j]) => [j?.currency || 'EUR', t.remaining])], 2);
+  if (!jobs.length) { main.append(h('div.panel', h('div.empty.big', 'No jobs yet. Create one, add crew, then fill in their days.'))); return; }
+  const order = { live: 0, planning: 1, wrapped: 2, invoiced: 3, paid: 4 };
+  jobs.sort((x, y) => (order[x.status] ?? 9) - (order[y.status] ?? 9) || String(y.start || '').localeCompare(String(x.start || '')));
+  main.append(h('div.cards', jobs.map((j) => {
+    const list = byJob[j.id] || []; const ts = list.map(totals);
+    const s = (k) => ts.reduce((acc, t) => acc + t[k], 0);
+    return h('a.card', { href: `#/job/${j.id}` },
+      h('div.row', statusChip(j.status), h('span.spacer'), h('span.mono.muted', j.currency || 'EUR')),
+      h('div.t', { style: { marginTop: '10px' } }, j.name || 'Untitled job'),
+      h('div.m', [j.billTo?.name, j.location, j.start && `${fmtDate(j.start, 'short')} → ${fmtDate(j.end, 'short')}`].filter(Boolean).join(' · ')),
+      h('div.stats', stat('Crew', list.length), stat('Value', money(s('grand'), j.currency)), stat('Unpaid', money(s('remaining'), j.currency))));
+  })));
+}
+/** after render: write converted totals under tiles starting at index `from` (doesn't block the page) */
+function fillApprox(main, home, lists, from) {
+  const tiles = [...main.querySelectorAll('.tiles .tile')];
+  lists.forEach(async (list, i) => {
+    if (list.every(([c]) => c === home)) return;
+    const txt = await approxHome(list, home); const el = tiles[from + i];
+    if (txt && el) { (el.querySelector('.s') || el.appendChild(h('div.s'))).textContent = txt; }
+  });
+}
+const tile = (k, v, s, cls) => h('div.tile' + (cls ? '.' + cls : ''), h('div.k', k), h('div.v', v), s ? h('div.s', s) : null);
+const stat = (k, v) => h('div', h('div.k', k), h('div.v', v));
+
+async function editJob(job) {
+  const j = clone(job) || { name: '', status: 'planning', currency: 'EUR', role: 'Broadcast Engineer', start: '', end: '', billTo: { name: '', lines: '' } };
+  let clients = []; try { clients = await S.store.listClients(); } catch (e) { /* ignore */ }
+  const f = {
+    name: inp(j.name, { placeholder: 'e.g. Dreamhack Stockholm Winter 26' }), role: inp(j.role, { placeholder: 'Default crew role' }),
+    status: h('select.i', ['planning', 'live', 'wrapped', 'invoiced', 'paid'].map((s) => h('option', { value: s, selected: s === j.status }, s[0].toUpperCase() + s.slice(1)))),
+    currency: h('select.i', curOpts(j.currency)), start: inp(j.start, { type: 'date' }), end: inp(j.end, { type: 'date' }),
+    location: inp(j.location), projectCode: inp(j.projectCode), po: inp(j.po),
+    billName: inp(j.billTo?.name), billLines: h('textarea.i', { placeholder: 'Company reg. nr.\nStreet\nPostcode City\nCountry' }, j.billTo?.lines || ''),
+  };
+  const pick = h('select.i', { onchange: () => { const c = clients.find((x) => x.id === pick.value); if (c) { f.billName.value = c.name; f.billLines.value = c.lines || ''; } } },
+    h('option', { value: '' }, clients.length ? 'Fill from saved client…' : 'No saved clients yet'), clients.map((c) => h('option', { value: c.id }, c.name)));
+  const saveClient = h('label.check', h('input', { type: 'checkbox' }), 'Save to client list');
+  const id = await modal(job ? 'Edit job' : 'New job', [
+    field('Job name', f.name), h('div.grid2', field('Default role', f.role), field('Status', f.status)),
+    h('div.grid3', field('Start', f.start), field('End', f.end), field('Currency', f.currency)),
+    h('div.grid3', field('Location', f.location), field('Project code', f.projectCode, 'Shows on invoices'), field('PO number', f.po)),
+    h('h3', { style: { marginTop: '6px' } }, 'Bill to'), pick, field('Client name', f.billName), field('Address & details', f.billLines),
+    saveClient,
+  ], [{ label: 'Cancel' }, {
+    label: job ? 'Save' : 'Create job', primary: true, run: async () => {
+      if (!f.name.value.trim()) throw new Error('Give the job a name');
+      if (f.start.value && f.end.value && f.end.value < f.start.value) throw new Error('End date is before start date');
+      Object.assign(j, { name: f.name.value.trim(), role: f.role.value.trim(), status: f.status.value, currency: f.currency.value, start: f.start.value, end: f.end.value,
+        location: f.location.value.trim(), projectCode: f.projectCode.value.trim(), po: f.po.value.trim(), billTo: { name: f.billName.value.trim(), lines: f.billLines.value.trim() } });
+      if (saveClient.querySelector('input').checked && j.billTo.name) await S.store.saveClient({ name: j.billTo.name, lines: j.billTo.lines });
+      return S.store.saveJob(j);
+    },
+  }], { wide: true });
+  if (id) { toast('Job saved', 'ok'); if (job) route(); else go(`#/job/${id}`); }
+}
+
+// ───────────────────────────── admin: job page
+async function pageJob(main, jobId) {
+  const [job, as, users] = await Promise.all([S.store.getJob(jobId), S.store.listAssignments({ jobId }), S.store.listUsers()]);
+  if (!job) { main.replaceChildren(h('div.empty.big', 'Job not found.')); return; }
+  const rows = as.map((a) => ({ a, t: totals(a), u: users.find((u) => u.id === a.userId) })).sort((x, y) => (x.u?.name || '').localeCompare(y.u?.name || ''));
+  const s = (k) => rows.reduce((acc, r) => acc + r.t[k], 0);
+  const cur = job.currency;
+  head(main, {
+    crumbs: [['Jobs', '#/'], [job.name]], eyebrow: [job.billTo?.name, job.location].filter(Boolean).join(' · ') || 'Job',
+    title: job.name, sub: h('span.row', statusChip(job.status), h('span.mono', `${job.start ? fmtDate(job.start, 'short') : '—'} → ${job.end ? fmtDate(job.end, 'short') : '—'}`), job.projectCode ? h('span.mono.muted', job.projectCode) : null),
+    actions: [h('button.btn', { onclick: () => editJob(job) }, 'Edit job'), h('button.btn.primary', { onclick: () => addCrew(job, as, users) }, '+ Add crew'),
+      h('button.btn.ghost.danger', { onclick: async () => { if (await confirmBox(`Delete "${job.name}" and all ${as.length} timesheets on it? This can't be undone.`, 'Delete', true)) { await S.store.deleteJob(job.id); toast('Job deleted'); go('#/'); } } }, 'Delete')],
+  });
+  main.append(h('div.tiles', tile('Crew', rows.length), tile('Hours logged', fmtHours(s('minutes'))), tile('Day rates', money(s('base'), cur)), tile('Overtime', money(s('ot'), cur)),
+    tile('Total', money(s('grand'), cur), null, 'hi'), tile('Invoiced', money(s('invoiced'), cur)), tile('Paid', money(s('paid'), cur), null, 'good'), tile('Unpaid', money(s('remaining'), cur), null, 'warn')));
+  main.append(h('div.panel', h('div.panel-h', h('h3', 'Crew timesheets')),
+    rows.length ? h('div.tbl-wrap', h('table.t', h('thead', h('tr', ['Crew', 'Role', 'Day rate', 'Days', 'Hours', 'Day rates', 'OT', 'Total', 'Invoiced', 'Paid', 'Unpaid'].map((x, i) => h('th' + (i > 1 ? '.num' : ''), x)))),
+      h('tbody', rows.map(({ a, t, u }) => h('tr',
+        h('td', h('a.rowlink', { href: `#/a/${encodeURIComponent(a.id)}` }, u?.name || a.userName || 'Unknown'), a.crewCanEdit ? h('span.chip.dim', { style: { marginLeft: '8px' } }, 'Self-logs') : null),
+        h('td', a.role || ''), h('td.num', money(a.dayRate, cur)), h('td.num', t.daysWorked), h('td.num', fmtHours(t.minutes)), h('td.num', money(t.base, cur)), h('td.num', money(t.ot, cur)),
+        h('td.num.strong', money(t.grand, cur)), h('td.num', money(t.invoiced, cur)), h('td.num.good-t', money(t.paid, cur)), h('td.num' + (t.remaining > 0 ? '.warn-t' : ''), money(t.remaining, cur)))))))
+      : h('div.empty', 'Nobody on this job yet — use "+ Add crew".')));
+}
+
+async function addCrew(job, existing, users) {
+  const taken = new Set(existing.map((a) => a.userId));
+  const free = users.filter((u) => u.active !== false && !taken.has(u.id));
+  if (!free.length) { toast('Everyone is already on this job. Create more users on the Users page.', 'err'); return; }
+  const dr = num(S.settings.defaultDayRate) || 450;
+  const user = h('select.i', free.map((u) => h('option', { value: u.id }, `${u.name} (${u.email})`)));
+  const role = inp(job.role || '');
+  const rate = inp(dr, { type: 'number', step: '0.01', min: '0' });
+  const from = h('select.i', h('option', { value: '' }, job.start && job.end ? `Job dates (${dateRange(job.start, job.end).length} days)` : 'Blank — add days later'),
+    existing.map((a) => h('option', { value: a.id }, `Copy days & times from ${users.find((u) => u.id === a.userId)?.name || a.userName}`)));
+  const selfLog = h('input', { type: 'checkbox' });
+  const ok = await modal(`Add crew to ${job.name}`, [
+    field('Person', user), h('div.grid2', field('Role', role), field(`Day rate (${job.currency})`, rate, 'Travel & dark days default to half')),
+    field('Days', from), h('label.check', selfLog, 'Let them log their own start/finish times'),
+  ], [{ label: 'Cancel' }, {
+    label: 'Add to job', primary: true, run: async () => {
+      const u = free.find((x) => x.id === user.value); const r = num(rate.value);
+      let days;
+      if (from.value) days = clone(existing.find((a) => a.id === from.value).days).map(({ date, type, start, finish, otOverride, notes }) => ({ date, type, start, finish, otOverride, notes }));
+      else { const ds = dateRange(job.start, job.end); days = ds.map((d, i) => ({ date: d, type: i === 0 || i === ds.length - 1 ? 'Travel' : 'Live', start: '', finish: '' })); }
+      const a = { id: `${job.id}_${u.id}`, jobId: job.id, userId: u.id, userName: u.name, role: role.value.trim(), dayRate: r, rates: defaultRates(r),
+        rules: { ...defaultRules(), ...(S.settings.defaultRules || {}) }, fxLive: true, fxRate: (await tryLiveRate(job.currency || 'EUR', u.billing?.homeCurrency || S.settings.homeCurrency || 'GBP'))?.rate || num(S.settings.defaultFx) || 0.84, homeCurrency: u.billing?.homeCurrency || S.settings.homeCurrency || 'GBP',
+        crewCanEdit: selfLog.checked, days, expenses: [], invoices: [], payments: [], otInvoiced: {}, discount: 0 };
+      await S.store.saveAssignment(a); return a.id;
+    },
+  }]);
+  if (ok) { toast('Crew added', 'ok'); route(); }
+}
+
+// ───────────────────────────── crew: my jobs
+async function pageMyJobs(main) {
+  const as = (await S.store.listAssignments({})).filter((a) => a.userId === S.user.id);
+  const jobs = {}; for (const a of as) { try { jobs[a.jobId] = jobs[a.jobId] || await S.store.getJob(a.jobId); } catch (e) { /* hidden */ } }
+  head(main, { eyebrow: S.user.name, title: isAdmin() ? 'My timesheets' : 'My jobs', sub: 'Your timesheets, overtime and invoices.' });
+  const ts = as.map((a) => [a, totals(a), jobs[a.jobId]]);
+  main.append(h('div.tiles', tile('Jobs', as.length), tile('Earned', sumByCur(ts.map(([, t, j]) => [j?.currency || 'EUR', t.grand]))),
+    tile('To invoice', sumByCur(ts.map(([, t, j]) => [j?.currency || 'EUR', t.toInvoice])), null, 'warn'), tile('Unpaid', sumByCur(ts.map(([, t, j]) => [j?.currency || 'EUR', t.remaining])), null, 'hi')));
+  fillApprox(main, S.user.billing?.homeCurrency || S.settings.homeCurrency || 'GBP', [ts.map(([, t, j]) => [j?.currency || 'EUR', t.grand]), ts.map(([, t, j]) => [j?.currency || 'EUR', t.toInvoice]), ts.map(([, t, j]) => [j?.currency || 'EUR', t.remaining])], 1);
+  if (!as.length) { main.append(h('div.panel', h('div.empty.big', 'You haven\'t been put on any jobs yet.'))); return; }
+  ts.sort((x, y) => String(y[2]?.start || '').localeCompare(String(x[2]?.start || '')));
+  main.append(h('div.cards', ts.map(([a, t, j]) => h('a.card', { href: `#/a/${encodeURIComponent(a.id)}` },
+    h('div.row', statusChip(j?.status), h('span.spacer'), h('span.mono.muted', a.role || '')),
+    h('div.t', { style: { marginTop: '10px' } }, j?.name || 'Job'),
+    h('div.m', [j?.location, j?.start && `${fmtDate(j.start, 'short')} → ${fmtDate(j.end, 'short')}`].filter(Boolean).join(' · ')),
+    h('div.stats', stat('Hours', fmtHours(t.minutes)), stat('Total', money(t.grand, j?.currency)), stat('Unpaid', money(t.remaining, j?.currency)))))));
+}
+
+// ───────────────────────────── the timesheet
+async function pageAssignment(main, id, tabArg) {
+  const saved = await S.store.getAssignment(id);
+  if (!saved) { main.replaceChildren(h('div.empty.big', 'Timesheet not found.')); return; }
+  const job = await S.store.getJob(saved.jobId);
+  const owner = saved.userId === S.user.id ? S.user : await S.store.getUser(saved.userId).catch(() => null);
+  const admin = isAdmin();
+  const canDays = admin || saved.crewCanEdit;
+  const A = clone(saved);
+  A.days = A.days || []; A.expenses = A.expenses || []; A.invoices = A.invoices || []; A.payments = A.payments || []; A.otInvoiced = A.otInvoiced || {};
+  const cur = job.currency || 'EUR', home = () => A.homeCurrency || 'GBP';
+  await tryLiveRate(cur, home());
+  let tab = tabArg || 'times';
+  const setDirty = (v = true) => { S.dirty = v; saveBar.style.display = v ? 'flex' : 'none'; };
+
+  head(main, {
+    crumbs: admin ? [['Jobs', '#/'], [job.name, `#/job/${job.id}`], [owner?.name || A.userName]] : [['My jobs', '#/'], [job.name]],
+    eyebrow: [owner?.name || A.userName, A.role].filter(Boolean).join(' · '), title: job.name,
+    sub: h('span.row', statusChip(job.status), h('span.mono', `${A.days.length} days · ${cur}${home() !== cur ? ' → ' + home() : ''}`), canDays && !admin ? h('span.chip.info', 'You can log your times') : null),
+    actions: [
+      h('button.btn', { onclick: exportSheet }, 'Export to Google Sheets'),
+      h('button.btn', { onclick: () => window.print() }, 'Print'),
+      h('button.btn.primary', { onclick: newInvoice }, 'Generate invoice'),
+    ],
+  });
+  const tilesBox = h('div');
+  const tabsBar = h('div.tabs');
+  const body = h('div');
+  const saveBar = h('div.savebar', { style: { display: 'none' } }, h('span.strong', 'Unsaved changes'), h('span.spacer'),
+    h('button.btn.ghost', { onclick: () => { S.dirty = false; route(); } }, 'Discard'), h('button.btn.primary', { onclick: save }, 'Save'));
+  main.append(tilesBox, tabsBar, body, saveBar);
+
+  function renderTiles() {
+    const t = totals(A), r = fx(A, job);
+    const hm = (v) => (home() !== cur && r ? money(v * r, home()) : null);
+    tilesBox.replaceChildren(h('div.tiles',
+      tile('Total hours', fmtHours(t.minutes), `${t.daysWorked} days · ${t.travelDays} travel`),
+      tile('Day rates', money(t.base, cur), hm(t.base)),
+      tile('Overtime', money(t.ot, cur), `${money(t.otT1, cur)} + ${money(t.otT2, cur)}`),
+      tile('Expenses', money(t.expenses, cur), t.discount ? `Discount −${money(t.discount, cur)}` : hm(t.expenses)),
+      tile('Grand total', money(t.grand, cur), hm(t.grand) ? `${hm(t.grand)} · ${fxInfo(A, job).kind === 'live' ? 'live rate' : 'fixed rate'}` : null, 'hi'),
+      tile('Invoiced', money(t.invoiced, cur), t.toInvoice > 0.004 ? `${money(t.toInvoice, cur)} still to invoice` : 'All invoiced'),
+      tile('Paid', money(t.paid, cur), hm(t.paid), 'good'),
+      tile('Remaining', money(t.remaining, cur), hm(t.remaining), t.remaining > 0.004 ? 'warn' : 'good')));
+  }
+  function renderTabs() {
+    const list = [['times', 'Timesheet'], ['ot', 'Overtime'], ['rates', admin ? 'Rates & rules' : 'Rates'], ['exp', 'Expenses'], ['money', 'Invoices & payments']];
+    tabsBar.replaceChildren(...list.map(([k, l]) => h('button' + (tab === k ? '.on' : ''), { onclick: () => { tab = k; history.replaceState(null, '', `#/a/${encodeURIComponent(id)}/${k}`); lastHash = location.hash; renderTabs(); renderBody(); } }, l)));
+  }
+  function renderBody() {
+    renderTiles();
+    ({ times: tabTimes, ot: tabOt, rates: tabRates, exp: tabExp, money: tabMoney }[tab] || tabTimes)();
+  }
+
+  // ── Timesheet tab
+  function tabTimes() {
+    const days = [...A.days].sort((x, y) => (x.date < y.date ? -1 : 1));
+    if (canDays) A.days = days;
+    const rowsBody = h('tbody'); const foot = h('tfoot');
+    const refreshFoot = () => {
+      const t = totals(A);
+      foot.replaceChildren(h('tr', h('td', { colspan: 4 }, 'Total'), h('td.num', fmtHours(t.minutes)), h('td.num', money(t.base, cur)), h('td.num', t.rows.reduce((s, r) => s + r.ot, 0) || ''), h('td', { colspan: canDays ? 2 : 1 })));
+      renderTiles();
+    };
+    const timeInput = (d, k, onChange) => {
+      const el = inp(d[k] || '', { class: 'i tm', placeholder: '--:--', inputmode: 'numeric', readonly: !canDays,
+        oninput: () => { d[k] = el.value.trim(); setDirty(); onChange(); },
+        onblur: () => { const m = parseTime(el.value); if (el.value.trim() && m === null) { el.style.borderColor = 'var(--bad)'; toast(`"${el.value}" isn't a time — use 24h like 9:00 or 21:46`, 'err'); } else { el.style.borderColor = ''; if (m !== null) { d[k] = fmtTime(m); el.value = d[k]; } } } });
+      return el;
+    };
+    for (const d of days) {
+      const hrs = h('td.num'), pay = h('td.num'), ot = h('td.num');
+      const tr = h('tr' + (d.type === 'Travel' || d.type === 'Dark' ? '.travel' : ''));
+      const upd = () => {
+        const c = dayCalc(A, d);
+        hrs.textContent = c.minutes === null ? (d.start && !d.finish ? 'running' : '') : fmtHours(c.minutes);
+        pay.textContent = money(c.pay, cur);
+        ot.replaceChildren(c.ot ? h('span' + (c.otOverridden ? '.ovr' : ''), { title: c.otOverridden ? 'Set by hand' : '' }, String(c.ot)) : '');
+        tr.classList.toggle('travel', d.type === 'Travel' || d.type === 'Dark');
+        refreshFoot();
+      };
+      const type = h('select.i.ty', { disabled: !canDays, onchange: () => { d.type = type.value; setDirty(); upd(); } }, DAY_TYPES.map((t) => h('option', { value: t, selected: t === d.type }, t)));
+      const notes = inp(d.notes || '', { class: 'i wide', placeholder: canDays ? 'Notes' : '', readonly: !canDays, oninput: () => { d.notes = notes.value; setDirty(); } });
+      tr.append(
+        h('td.mono', fmtDate(d.date)), h('td', type), h('td', timeInput(d, 'start', upd)), h('td', timeInput(d, 'finish', upd)),
+        hrs, pay, ot, h('td', notes),
+        canDays ? h('td', h('button.btn.sm.ghost.danger', { title: 'Remove day', onclick: async () => { if (await confirmBox(`Remove ${fmtDate(d.date)}?`, 'Remove', true)) { A.days = A.days.filter((x) => x !== d); setDirty(); renderBody(); } } }, '✕')) : null);
+      rowsBody.append(tr); upd();
+    }
+    const t = totals(A);
+    body.replaceChildren(h('div.panel',
+      h('div.panel-h', h('h3', 'Main time sheet'), canDays ? h('button.btn.sm', { onclick: addDay }, '+ Add day') : null),
+      A.days.length ? h('div.tbl-wrap', h('table.t', h('thead', h('tr', ['Date', 'Type of day', 'Start', 'Finish', 'Hours', 'Pay', 'OT hrs', 'Notes', canDays ? '' : null].filter((x) => x !== null).map((x, i) => h('th' + ([4, 5, 6].includes(i) ? '.num' : ''), x)))), rowsBody, foot))
+        : h('div.empty', 'No days yet.' + (canDays ? ' Add the first one.' : '')),
+      h('p.hint', { style: { marginTop: '10px' } }, 'Times are 24-hour (9:00, 21:46). A finish earlier than the start counts as past midnight. Travel and dark days are paid at their own rate and never earn overtime.'),
+      t.weeks.length > 1 ? h('div.row', { style: { marginTop: '12px' } }, t.weeks.map((w) => h('span.chip', `Week ${w.week}: ${fmtHours(w.minutes)}`))) : null));
+    refreshFoot();
+  }
+  async function addDay() {
+    const last = A.days[A.days.length - 1]?.date;
+    const next = last ? new Date(Date.parse(last + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10) : (job.start || todayIso());
+    const date = inp(next, { type: 'date' });
+    const type = h('select.i', DAY_TYPES.map((t) => h('option', { value: t, selected: t === 'Live' }, t)));
+    const ok = await modal('Add day', [h('div.grid2', field('Date', date), field('Type of day', type))], [{ label: 'Cancel' }, {
+      label: 'Add', primary: true, run: () => { if (!date.value) throw new Error('Pick a date'); if (A.days.some((d) => d.date === date.value)) throw new Error('That date is already on the timesheet'); A.days.push({ date: date.value, type: type.value, start: '', finish: '' }); return true; },
+    }]);
+    if (ok) { setDirty(); renderBody(); }
+  }
+
+  // ── Overtime tab
+  function tabOt() {
+    const { rules } = { rules: { ...defaultRules(), ...(A.rules || {}) } };
+    const t = totals(A);
+    const hourly = (Number(A.dayRate) || 0) / (Number(rules.otBaseHours) || 10);
+    const tb = h('tbody');
+    for (const r of t.rows) {
+      const d = r.day; const fl = A.otInvoiced[d.date] || {};
+      const ovr = inp(d.otOverride ?? '', { class: 'i ot', type: 'number', min: '0', step: '0.25', placeholder: r.eligible ? String(dayCalc({ ...A }, { ...d, otOverride: '' }).ot) : '—', readonly: !admin || !r.eligible,
+        onchange: () => { d.otOverride = ovr.value === '' ? null : num(ovr.value); setDirty(); renderBody(); } });
+      const box = (k, amt) => h('input', { type: 'checkbox', checked: !!fl[k], disabled: !admin || !amt, onchange: (e) => { A.otInvoiced[d.date] = { ...(A.otInvoiced[d.date] || {}), [k]: e.target.checked }; setDirty(); renderTiles(); } });
+      tb.append(h('tr' + (!r.eligible ? '.travel' : ''), h('td.mono', fmtDate(d.date)), h('td', d.type), h('td.num', r.minutes === null ? '' : fmtHours(r.minutes)),
+        h('td.num', ovr), h('td.num', money(r.t1Amt, cur)), h('td.num', money(r.t2Amt, cur)),
+        h('td', { style: { textAlign: 'center' } }, box('t1', r.t1Amt)), h('td', { style: { textAlign: 'center' } }, box('t2', r.t2Amt))));
+    }
+    body.replaceChildren(h('div', 
+      h('div.panel', h('div.panel-h', h('h3', 'OT calc')),
+        h('div.tbl-wrap', h('table.t', h('thead', h('tr', ['Date', 'Type', 'Total time', 'OT hrs', `First ${rules.tier1Hours}hrs`, `After ${rules.tier1Hours}hrs`, 'Inv. first', 'Inv. after'].map((x, i) => h('th' + (i >= 2 && i <= 5 ? '.num' : ''), x)))), tb,
+          h('tfoot', h('tr', h('td', { colspan: 4 }, 'Totals'), h('td.num', money(t.otT1, cur)), h('td.num', money(t.otT2, cur)), h('td', { colspan: 2, class: 'num' }, `${money(t.otT1Open + t.otT2Open, cur)} not yet invoiced`))))),
+        h('p.hint', { style: { marginTop: '10px' } }, admin ? 'OT hours are worked out automatically. Type a number to override a day by hand (shown in amber); clear it to go back to automatic. The invoiced ticks are set when an invoice includes overtime.' : 'Overtime is worked out from your hours. Your admin can adjust it.')),
+      h('div.grid2', { style: { marginTop: '16px', alignItems: 'start' } }, h('div.panel', h('div.panel-h', h('h3', 'Referencing')),
+        kv([['OT first ' + rules.tier1Hours + 'hrs', money(hourly * rules.tier1Mult, cur) + ' /hr'], ['OT after ' + rules.tier1Hours + 'hrs', money(hourly * rules.tier2Mult, cur) + ' /hr'],
+          ['Days worked', t.daysWorked], ['Travel days', t.travelDays], ['Dark days', t.darkDays], ['Day rate', money(A.dayRate, cur)], ['OT starts after', rules.otThreshold + ' hrs'], ['Rounding', roundLabel(rules.otRounding)]]),
+        ), h('div.panel', h('div.panel-h', h('h3', 'Final rate calc')),
+        kv([['Day rates', money(t.base, cur)], ['Overtime', money(t.ot, cur)], ['Expenses', money(t.expenses, cur)], ['Discount', t.discount ? '−' + money(t.discount, cur) : money(0, cur)], ['Final total', h('span.strong', money(t.grand, cur))]])))));
+  }
+  const roundLabel = (m) => ({ up: 'Every started hour', nearest: 'Nearest hour', half: 'Up to half hour', quarter: 'Up to quarter hour', exact: 'Exact minutes', down: 'Whole hours only' }[m] || 'Every started hour');
+
+  // ── Rates tab
+  function tabRates() {
+    const ro = !admin;
+    const R = { ...defaultRates(A.dayRate), ...(A.rates || {}) };
+    const rules = { ...defaultRules(), ...(A.rules || {}) };
+    if (admin) { A.rates = R; A.rules = rules; }
+    const n = (obj, k, attrs = {}) => inp(obj[k], { type: 'number', step: '0.01', readonly: ro, ...attrs, oninput: (e) => { obj[k] = e.target.value === '' ? '' : num(e.target.value); setDirty(); renderTiles(); } });
+    const dayRate = inp(A.dayRate, { type: 'number', step: '0.01', min: '0', readonly: ro, oninput: () => { A.dayRate = num(dayRate.value); setDirty(); renderTiles(); } });
+    const half = h('button.btn.sm', { disabled: ro, onclick: () => { const r = num(dayRate.value); A.rates = defaultRates(r); setDirty(); renderBody(); } }, 'Reset day-type rates from day rate');
+    const rounding = h('select.i', { disabled: ro, onchange: () => { rules.otRounding = rounding.value; setDirty(); renderTiles(); } },
+      ['up', 'half', 'quarter', 'nearest', 'exact', 'down'].map((m) => h('option', { value: m, selected: rules.otRounding === m }, roundLabel(m))));
+    const homeSel = h('select.i', { disabled: ro, onchange: async () => { A.homeCurrency = homeSel.value; setDirty(); await tryLiveRate(cur, home()); renderBody(); } }, curOpts(home()));
+    const role = inp(A.role, { readonly: ro, oninput: () => { A.role = role.value; setDirty(); } });
+    const selfLog = h('input', { type: 'checkbox', checked: !!A.crewCanEdit, disabled: ro, onchange: (e) => { A.crewCanEdit = e.target.checked; setDirty(); } });
+    body.replaceChildren(
+      h('div.panel', h('div.panel-h', h('h3', 'Pay')),
+        h('div.grid3', field('Role', role, 'Used in invoice line descriptions'), field(`Day rate (${cur})`, dayRate), field('Discount', n(A, 'discount'), 'Taken off the grand total'))),
+      h('div.panel', h('div.panel-h', h('h3', 'Rate per type of day'), admin ? half : null),
+        h('div.grid3', DAY_TYPES.map((t) => field(`${t} (${cur})`, n(R, t))))),
+      h('div.panel', h('div.panel-h', h('h3', 'Overtime rules')),
+        h('div.grid3', field('OT starts after (hrs)', n(rules, 'otThreshold')), field('Hourly base = day rate ÷', n(rules, 'otBaseHours'), 'e.g. 10 → €450 day = €45/hr'), field('Rounding', rounding),
+          field('First tier (hrs)', n(rules, 'tier1Hours')), field('First tier ×', n(rules, 'tier1Mult')), field('After tier ×', n(rules, 'tier2Mult')))),
+      currencyPanel(ro, homeSel),
+      admin ? h('div.panel', h('label.check', selfLog, `Let ${owner?.name || 'this person'} log their own start and finish times`)) : null);
+  }
+
+  function currencyPanel(ro, homeSel) {
+    const info = fxInfo(A, job);
+    const live = A.fxLive !== false;
+    const liveBox = h('input', { type: 'checkbox', checked: live, disabled: ro, onchange: async (e) => { A.fxLive = e.target.checked; setDirty(); if (A.fxLive) await tryLiveRate(cur, home(), { force: true }); renderBody(); } });
+    const c = cachedRate(cur, home());
+    const status = info.kind === 'same' ? h('span.muted', 'Same currency — no conversion.')
+      : info.kind === 'live' ? h('span', h('span.chip.good', 'Live'), ' ', h('span.mono.strong', `1 ${cur} = ${info.rate} ${home()}`), h('span.muted', ` · ${info.source}, ${info.date ? fmtDate(info.date, 'long') : 'today'}`))
+      : info.kind === 'offline' ? h('span', h('span.chip.warn', 'Offline'), h('span.muted', ` Couldn't reach the rate services — using the fixed rate ${info.rate}.`))
+      : h('span', h('span.chip.dim', 'Fixed'), ' ', h('span.mono.strong', `1 ${cur} = ${info.rate} ${home()}`), c ? h('span.muted', ` · today's live rate is ${c.rate}`) : null);
+    const fixed = inp(A.fxRate, { type: 'number', step: '0.00001', readonly: ro || (live && info.kind === 'live'), oninput: (e) => { A.fxRate = num(e.target.value); setDirty(); renderTiles(); } });
+    return h('div.panel', h('div.panel-h', h('h3', 'Currency'),
+      info.kind !== 'same' ? h('button.btn.sm', { onclick: async () => { const r = await tryLiveRate(cur, home(), { force: true }); toast(r ? `Rate updated: ${r.rate}` : 'Couldn\'t reach the rate services', r ? 'ok' : 'err'); renderBody(); } }, 'Refresh rate') : null,
+      !ro && c && info.kind !== 'same' ? h('button.btn.sm', { onclick: () => { A.fxRate = c.rate; A.fxLive = false; setDirty(); renderBody(); toast(`Locked at ${c.rate}`); } }, 'Lock today\'s rate') : null),
+      h('div.grid3', field('Job currency', inp(cur, { readonly: true }), 'Set on the job'), field('Convert to', homeSel),
+        field(`Fixed ${cur} → ${home()} rate`, fixed, live ? 'Only used if the live rate can\'t be reached' : 'Used for all conversions on this timesheet')),
+      info.kind !== 'same' ? h('div', { style: { marginTop: '14px', display: 'flex', flexDirection: 'column', gap: '8px' } },
+        h('label.check', liveBox, 'Use the live exchange rate (updates every working day)'), h('div', status)) : null);
+  }
+
+  // ── Expenses tab
+  function tabExp() {
+    const can = admin;
+    const tb = h('tbody');
+    const billed = new Set(A.invoices.flatMap((i) => i.expenseIds || []));
+    for (const e of A.expenses) {
+      tb.append(h('tr', h('td', inp(e.date, { type: 'date', readonly: !can, oninput: (ev) => { e.date = ev.target.value; setDirty(); } })),
+        h('td', inp(e.desc, { class: 'i wide', placeholder: 'e.g. Uber', readonly: !can, oninput: (ev) => { e.desc = ev.target.value; setDirty(); } })),
+        h('td.num', inp(e.amount, { class: 'i amt', type: 'number', step: '0.01', readonly: !can, oninput: (ev) => { e.amount = num(ev.target.value); setDirty(); renderTiles(); } })),
+        h('td', billed.has(e.id) ? h('span.chip.info', 'Invoiced') : h('span.chip.dim', 'Not invoiced')),
+        can ? h('td', h('button.btn.sm.ghost.danger', { onclick: () => { A.expenses = A.expenses.filter((x) => x !== e); setDirty(); renderBody(); } }, '✕')) : null));
+    }
+    body.replaceChildren(h('div.panel', h('div.panel-h', h('h3', 'Expenses'), can ? h('button.btn.sm', { onclick: () => { A.expenses.push({ id: 'e-' + Date.now().toString(36), date: todayIso(), desc: '', amount: 0 }); setDirty(); renderBody(); } }, '+ Add expense') : null),
+      A.expenses.length ? h('div.tbl-wrap', h('table.t', h('thead', h('tr', h('th', 'Date'), h('th', 'Description'), h('th.num', `Amount (${cur})`), h('th', 'Status'), can ? h('th') : null)), tb))
+        : h('div.empty', 'No expenses.'), h('p.hint', { style: { marginTop: '10px' } }, 'Each expense becomes its own line on the next invoice, like the UBER line on your example.')));
+  }
+
+  // ── Invoices & payments tab
+  function tabMoney() {
+    const t = totals(A);
+    const paidFor = (no) => A.payments.filter((p) => p.invoiceNo === no).reduce((s, p) => s + num(p.amount), 0);
+    const inv = h('tbody', A.invoices.map((i) => {
+      const pd = paidFor(i.no); const full = pd >= i.amount - 0.004;
+      return h('tr', h('td.strong', '#' + i.no), h('td.mono', i.date ? fmtDate(i.date, 'short') : ''), h('td.mono', i.due ? fmtDate(i.due, 'short') : ''), h('td.num', money(i.amount, cur)),
+        h('td', full ? h('span.chip.good', 'Paid') : pd ? h('span.chip.warn', `Part paid`) : h('span.chip.dim', 'Unpaid')),
+        h('td', h('div.row', { style: { justifyContent: 'flex-end', gap: '6px' } },
+          h('button.btn.sm', { onclick: () => { try { openInvoiceWindow(i.snapshot || i); } catch (e) { fail(e); } } }, 'PDF'),
+          h('button.btn.sm', { onclick: () => sheetFor(buildInvoiceExport(i.snapshot)) , disabled: !i.snapshot }, 'Sheet'),
+          admin && !full ? h('button.btn.sm', { onclick: () => { A.payments.push({ id: 'p-' + Date.now().toString(36), date: todayIso(), amount: Math.round((i.amount - pd) * 100) / 100, invoiceNo: i.no, note: '' }); setDirty(); renderBody(); } }, 'Mark paid') : null,
+          admin ? h('button.btn.sm.ghost.danger', { onclick: async () => { if (await confirmBox(`Delete invoice #${i.no} from this timesheet? Overtime ticks stay as they are.`, 'Delete', true)) { A.invoices = A.invoices.filter((x) => x !== i); setDirty(); renderBody(); } } }, '✕') : null)));
+    }));
+    const pay = h('tbody', A.payments.map((p) => h('tr',
+      h('td', inp(p.date, { type: 'date', readonly: !admin, oninput: (e) => { p.date = e.target.value; setDirty(); } })),
+      h('td.num', inp(p.amount, { class: 'i amt', type: 'number', step: '0.01', readonly: !admin, oninput: (e) => { p.amount = num(e.target.value); setDirty(); renderTiles(); } })),
+      h('td', h('select.i', { disabled: !admin, onchange: (e) => { p.invoiceNo = e.target.value; setDirty(); } }, h('option', { value: '' }, '—'), A.invoices.map((i) => h('option', { value: i.no, selected: String(p.invoiceNo) === String(i.no) }, '#' + i.no)))),
+      h('td', inp(p.note, { class: 'i wide', readonly: !admin, placeholder: 'Reference', oninput: (e) => { p.note = e.target.value; setDirty(); } })),
+      admin ? h('td', h('button.btn.sm.ghost.danger', { onclick: () => { A.payments = A.payments.filter((x) => x !== p); setDirty(); renderBody(); } }, '✕')) : null)));
+    const r = fx(A, job);
+    body.replaceChildren(
+      h('div.grid3', { style: { marginBottom: '16px' } },
+        h('div.panel', h('h3', { style: { marginBottom: '10px' } }, `Total balance (${CURRENCIES[cur]?.symbol.trim() || cur})`), kv([['Grand total', h('span.strong', money(t.grand, cur))], ['Invoiced', money(t.invoiced, cur)], ['Paid', money(t.paid, cur)], ['Remaining', h('span.strong', money(t.remaining, cur))]])),
+        home() !== cur ? h('div.panel', h('h3', { style: { marginBottom: '10px' } }, `Total balance (${CURRENCIES[home()]?.symbol.trim() || home()})`), kv([['Grand total', h('span.strong', money(t.grand * r, home()))], ['Invoiced', money(t.invoiced * r, home())], ['Paid', money(t.paid * r, home())], ['Remaining', h('span.strong', money(t.remaining * r, home()))], ['Rate', h('span.mono', `${r} ${({ live: '· live', fixed: '· fixed', offline: '· fixed (offline)' })[fxInfo(A, job).kind] || ''}`)]])) : null,
+        h('div.panel', h('h3', { style: { marginBottom: '10px' } }, 'Still to invoice'), kv([['Day rates', money(Math.max(0, t.base - A.invoices.reduce((s, i) => s + num(i.breakdown?.base), 0)), cur)], ['Overtime', money(t.otT1Open + t.otT2Open, cur)], ['Total', h('span.strong', money(Math.max(0, t.toInvoice), cur))]]),
+          h('button.btn.primary', { style: { marginTop: '12px' }, onclick: newInvoice }, 'Generate invoice'))),
+      h('div.panel', h('div.panel-h', h('h3', 'Currently invoiced')),
+        A.invoices.length ? h('div.tbl-wrap', h('table.t', h('thead', h('tr', h('th', 'Invoice'), h('th', 'Date'), h('th', 'Due'), h('th.num', 'Amount'), h('th', 'Status'), h('th'))), inv)) : h('div.empty', 'No invoices yet.')),
+      h('div.panel', h('div.panel-h', h('h3', 'Currently paid'), admin ? h('button.btn.sm', { onclick: () => { A.payments.push({ id: 'p-' + Date.now().toString(36), date: todayIso(), amount: 0, invoiceNo: '', note: '' }); setDirty(); renderBody(); } }, '+ Add payment') : null),
+        A.payments.length ? h('div.tbl-wrap', h('table.t', h('thead', h('tr', h('th', 'Date'), h('th.num', `Amount (${cur})`), h('th', 'For invoice'), h('th', 'Note'), admin ? h('th') : null)), pay)) : h('div.empty', 'No payments recorded.')));
+  }
+
+  // ── actions
+  async function save() {
+    try {
+      for (const d of A.days) for (const k of ['start', 'finish']) if (d[k] && parseTime(d[k]) === null) throw new Error(`${fmtDate(d.date)}: "${d[k]}" isn't a valid time`);
+      await S.store.saveAssignment(A);
+      setDirty(false); toast('Saved', 'ok'); renderBody();
+    } catch (e) { fail(e); }
+  }
+  async function sheetFor(build) {
+    if (!CONFIG.googleClientId) {
+      await modal('Google Sheets export not connected', [h('p', 'To create Google Sheets, add a Google OAuth client ID to js/config.js and switch on the Google Sheets API — the README walks you through it (about 5 minutes).'),
+        h('p.muted', 'Everything else works without it, and invoices can always be saved as PDF.')], [{ label: 'OK', primary: true }]);
+      return;
+    }
+    try {
+      toast('Creating Google Sheet…');
+      const url = await createGoogleSheet(CONFIG.googleClientId, build);
+      await modal('Google Sheet created', [h('p', `"${build.title}" is in your Google Drive.`)], [{ label: 'Close' }, { label: 'Open sheet', primary: true, run: () => { window.open(url, '_blank', 'noopener'); } }]);
+    } catch (e) { fail(e); }
+  }
+  async function exportSheet() { await tryLiveRate(cur, home()); await sheetFor(buildTimesheetExport({ a: { ...A, fxRate: fx(A, job) || A.fxRate }, job, user: owner })); }
+
+  async function newInvoice() {
+    if (S.dirty) { toast('Save your changes first', 'err'); return; }
+    const inv = draftInvoice(A, job, owner);
+    const f = { no: inp(inv.no), date: inp(inv.date, { type: 'date' }), due: inp(inv.due, { type: 'date' }), po: inp(inv.po, { placeholder: '#' }), pc: inp(inv.projectCode),
+      billName: inp(inv.billTo.name), billLines: h('textarea.i', inv.billTo.lines || ''), notes: h('textarea.i', { style: { minHeight: '150px' } }, inv.notes) };
+    const list = h('div.items'); const totalEl = h('span.strong');
+    const drawItems = () => {
+      list.replaceChildren(...inv.items.map((it) => h('div.it',
+        inp(it.desc, { oninput: (e) => { it.desc = e.target.value; } }),
+        inp(it.amount, { type: 'number', step: '0.01', style: { fontFamily: 'var(--mono)', textAlign: 'right' }, oninput: (e) => { it.amount = num(e.target.value); sumUp(); } }),
+        h('button.btn.sm.ghost.danger', { onclick: () => { inv.items = inv.items.filter((x) => x !== it); drawItems(); } }, '✕'))));
+      sumUp();
+    };
+    const sumUp = () => { totalEl.textContent = money(inv.items.reduce((s, i) => s + num(i.amount), 0), inv.currency); };
+    drawItems();
+    const markOt = h('input', { type: 'checkbox', checked: inv.markOt });
+    const missing = !owner?.billing?.lines || !owner?.billing?.notes;
+    const fin = () => {
+      Object.assign(inv, { no: f.no.value.trim(), date: f.date.value, due: f.due.value, po: f.po.value.trim(), projectCode: f.pc.value.trim(), billTo: { name: f.billName.value.trim(), lines: f.billLines.value }, notes: f.notes.value });
+      inv.items = inv.items.filter((i) => i.desc.trim() || num(i.amount));
+      if (!inv.no) throw new Error('Give the invoice a number');
+      if (A.invoices.some((x) => String(x.no) === inv.no)) throw new Error(`Invoice #${inv.no} already exists on this timesheet`);
+      if (!inv.items.length) throw new Error('Add at least one line');
+      return inv;
+    };
+    const record = async () => {
+      const rec = invoiceRecord(inv);
+      A.invoices.push(rec);
+      if (markOt.checked && inv.items.some((i) => i.kind === 'ot')) {
+        for (const r of totals(A).rows) { const fl = (A.otInvoiced[r.day.date] = A.otInvoiced[r.day.date] || {}); if (r.t1Amt) fl.t1 = true; if (r.t2Amt) fl.t2 = true; }
+      }
+      await S.store.saveAssignment(A);
+      const b = owner?.billing || {}; const n = Number(b.nextInvoiceNo) || 1;
+      if (owner && inv.no === `${b.invoicePrefix || ''}${n}`) { try { await S.store.updateUser(owner.id, { billing: { ...b, nextInvoiceNo: n + 1 } }); owner.billing = { ...b, nextInvoiceNo: n + 1 }; } catch (e) { /* not critical */ } }
+      return rec;
+    };
+    let pdfWin = null;
+    const done = await modal(`Invoice #${inv.no}`, [
+      missing ? h('div.banner', owner?.id === S.user.id ? 'Your FROM address or payment details are empty — fill them in under My profile & invoicing.' : `${owner?.name || 'This person'} hasn't filled in their FROM address or payment details yet (My profile & invoicing).`) : null,
+      h('div.grid3', field('Invoice #', f.no), field('Invoice date', f.date), field('Due date', f.due)),
+      h('div.grid2', field('PO number', f.po), field('Project code', f.pc)),
+      h('div.grid2', field('Bill to', f.billName), field('Bill-to details', f.billLines)),
+      h('h3', 'Invoice items'), list,
+      h('div.row', h('button.btn.sm', { onclick: () => { inv.items.push({ desc: '', amount: 0, kind: 'other' }); drawItems(); } }, '+ Add line'), h('span.spacer'), h('span.muted', 'TOTAL'), totalEl),
+      inv.items.some((i) => i.kind === 'ot') ? h('label.check', markOt, 'Tick this overtime as invoiced on the OT calc') : null,
+      field('Important information (payment details)', f.notes, 'Defaults to the text saved in the invoicer\'s profile'),
+    ], [{ label: 'Cancel' },
+      { label: 'Save & Google Sheet', run: async () => { fin(); const rec = await record(); return { rec, sheet: true }; } },
+      { label: 'Save & PDF', primary: true, run: async () => { fin(); pdfWin = window.open('', '_blank'); const rec = await record(); return { rec, pdf: true }; } }], { wide: true });
+    if (!done) return;
+    toast(`Invoice #${done.rec.no} saved`, 'ok');
+    if (done.pdf) { try { openInvoiceWindow(done.rec.snapshot, pdfWin); } catch (e) { fail(e); } }
+    renderBody();
+    if (done.sheet) await sheetFor(buildInvoiceExport(done.rec.snapshot));
+  }
+
+  renderTabs(); renderBody();
+}
+function kv(pairs) { return h('table.t', { style: { fontSize: '14px' } }, h('tbody', pairs.map(([k, v]) => h('tr', h('td.muted', k), h('td.num', v))))); }
+
+// ───────────────────────────── admin: users
+async function pageUsers(main) {
+  const users = await S.store.listUsers();
+  head(main, { eyebrow: 'Admin', title: 'Users', sub: 'Everyone who can sign in. Crew only ever see their own timesheets.', actions: [h('button.btn.primary', { onclick: newUser }, '+ New user')] });
+  main.append(h('div.panel', h('div.tbl-wrap', h('table.t', h('thead', h('tr', ['Name', 'Email', 'Role', 'Status', ''].map((x) => h('th', x)))),
+    h('tbody', users.map((u) => {
+      const role = h('select.i', { style: { width: '110px' }, disabled: u.id === S.user.id, onchange: async () => { try { await S.store.updateUser(u.id, { role: role.value }); toast('Role updated', 'ok'); } catch (e) { fail(e); } } },
+        ['crew', 'admin'].map((r) => h('option', { value: r, selected: r === u.role }, r[0].toUpperCase() + r.slice(1))));
+      return h('tr', h('td.strong', u.name || '—'), h('td.mono', u.email), h('td', role), h('td', u.active === false ? h('span.chip.dim', 'Disabled') : h('span.chip.good', 'Active')),
+        h('td', h('div.row', { style: { justifyContent: 'flex-end', gap: '6px' } },
+          h('button.btn.sm', { onclick: async () => { try { await S.store.resetPassword(u.email); toast(`Password reset email sent to ${u.email}`, 'ok'); } catch (e) { fail(e); } } }, 'Send reset'),
+          u.id !== S.user.id ? h('button.btn.sm' + (u.active === false ? '' : '.danger'), { onclick: async () => { try { await S.store.updateUser(u.id, { active: u.active === false }); route(); } catch (e) { fail(e); } } }, u.active === false ? 'Enable' : 'Disable') : null)));
+    }))))),
+  h('p.hint', 'Disabling someone stops them signing in but keeps their timesheets. To delete a login completely, remove it in the Firebase console → Authentication.'));
+  async function newUser() {
+    const name = inp(''), email = inp('', { type: 'email' }), role = h('select.i', h('option', { value: 'crew' }, 'Crew'), h('option', { value: 'admin' }, 'Admin'));
+    const res = await modal('New user', [field('Name', name), field('Email', email), field('Role', role),
+      h('p.hint', S.store.mode === 'demo' ? 'Demo mode: the password is set to demo1234.' : 'They\'ll get an email with a link to choose their password.')],
+    [{ label: 'Cancel' }, { label: 'Create', primary: true, run: async () => { if (!name.value.trim() || !/.+@.+\..+/.test(email.value)) throw new Error('Enter a name and a valid email'); return S.store.createUser({ name: name.value.trim(), email: email.value.trim(), role: role.value }); } }]);
+    if (res) { toast(res.note || 'User created', 'ok'); route(); }
+  }
+}
+
+// ───────────────────────────── admin: clients
+async function pageClients(main) {
+  const cl = await S.store.listClients();
+  head(main, { eyebrow: 'Admin', title: 'Clients', sub: 'Saved bill-to details, for filling in new jobs quickly.', actions: [h('button.btn.primary', { onclick: () => edit() }, '+ New client')] });
+  main.append(h('div.panel', cl.length ? h('div.tbl-wrap', h('table.t', h('thead', h('tr', h('th', 'Client'), h('th', 'Details'), h('th'))),
+    h('tbody', cl.map((c) => h('tr', h('td.strong', c.name), h('td.pre.small', c.lines || ''), h('td', h('div.row', { style: { justifyContent: 'flex-end', gap: '6px' } },
+      h('button.btn.sm', { onclick: () => edit(c) }, 'Edit'), h('button.btn.sm.ghost.danger', { onclick: async () => { if (await confirmBox(`Delete ${c.name}?`, 'Delete', true)) { await S.store.deleteClient(c.id); route(); } } }, '✕')))))))) : h('div.empty', 'No saved clients.')));
+  async function edit(c) {
+    const name = inp(c?.name), lines = h('textarea.i', { placeholder: 'Company reg. nr.\nStreet\nPostcode City\nCountry' }, c?.lines || '');
+    const ok = await modal(c ? 'Edit client' : 'New client', [field('Name', name), field('Address & details', lines)], [{ label: 'Cancel' }, { label: 'Save', primary: true, run: async () => { if (!name.value.trim()) throw new Error('Enter a name'); return S.store.saveClient({ ...(c || {}), name: name.value.trim(), lines: lines.value.trim() }); } }]);
+    if (ok) route();
+  }
+}
+
+// ───────────────────────────── admin: settings
+async function pageSettings(main) {
+  const st = clone(S.settings) || {};
+  const rules = { ...defaultRules(), ...(st.defaultRules || {}) };
+  const f = { company: inp(st.company || 'AB LIVE'), tagline: inp(st.tagline || 'Timesheets'), home: h('select.i', curOpts(st.homeCurrency || 'GBP')), rate: inp(st.defaultDayRate || 450, { type: 'number' }), fx: inp(st.defaultFx || 0.84, { type: 'number', step: '0.00001' }) };
+  const r = {}; for (const k of Object.keys(rules)) r[k] = k === 'otRounding' ? h('select.i', ['up', 'half', 'quarter', 'nearest', 'exact', 'down'].map((m) => h('option', { value: m, selected: rules[k] === m }, m))) : inp(rules[k], { type: 'number', step: '0.01' });
+  head(main, { eyebrow: 'Admin', title: 'Settings', actions: [h('button.btn.primary', { onclick: save }, 'Save settings')] });
+  main.append(
+    h('div.panel', h('div.panel-h', h('h3', 'Branding')), h('div.grid2', field('Company name', f.company, 'Ending in LIVE gives you the red LIVE tag'), field('Tagline', f.tagline))),
+    h('div.panel', h('div.panel-h', h('h3', 'Defaults for new crew bookings')), h('div.grid3', field('Day rate', f.rate), field('Convert to currency', f.home), field('Default exchange rate', f.fx)),
+      h('div.grid3', { style: { marginTop: '14px' } }, field('OT starts after (hrs)', r.otThreshold), field('Hourly base ÷', r.otBaseHours), field('Rounding', r.otRounding), field('First tier (hrs)', r.tier1Hours), field('First tier ×', r.tier1Mult), field('After tier ×', r.tier2Mult))),
+    h('div.panel', h('div.panel-h', h('h3', 'System')),
+      h('p', 'Data store: ', h('span.strong', S.store.mode === 'demo' ? 'Demo (this browser only)' : 'Firebase (shared, live)')),
+      h('p', 'Google Sheets export: ', h('span.strong', CONFIG.googleClientId ? 'Connected' : 'Not set up — see README')),
+      S.store.mode === 'demo' ? h('button.btn.danger', { onclick: async () => { if (await confirmBox('Wipe all demo data and restore the sample job?', 'Reset demo', true)) { await S.store.resetDemo(); location.hash = ''; location.reload(); } } }, 'Reset demo data') : null));
+  async function save() {
+    try {
+      const dr = {}; for (const k of Object.keys(r)) dr[k] = k === 'otRounding' ? r[k].value : num(r[k].value);
+      const next = { company: f.company.value.trim() || 'AB LIVE', tagline: f.tagline.value.trim(), homeCurrency: f.home.value, defaultDayRate: num(f.rate.value), defaultFx: num(f.fx.value), defaultRules: dr };
+      await S.store.saveSettings(next); S.settings = { ...S.settings, ...next }; toast('Settings saved', 'ok'); route();
+    } catch (e) { fail(e); }
+  }
+}
+
+// ───────────────────────────── profile & invoicing details
+async function pageProfile(main) {
+  const me = (await S.store.getUser(S.user.id)) || S.user;
+  const b = { homeCurrency: 'GBP', nextInvoiceNo: 1, paymentTermsDays: 30, ...(me.billing || {}) };
+  const f = {
+    name: inp(me.name), legal: inp(b.legalName, { placeholder: 'Name as it appears on invoices' }), lines: h('textarea.i', { placeholder: 'Street\nTown\nPostcode' }, b.lines || ''),
+    phone: inp(b.phone), email: inp(b.email, { type: 'email' }), home: h('select.i', curOpts(b.homeCurrency)), prefix: inp(b.invoicePrefix, { placeholder: 'optional, e.g. AB-' }),
+    next: inp(b.nextInvoiceNo, { type: 'number', min: '1' }), terms: inp(b.paymentTermsDays, { type: 'number', min: '0' }), logo: inp(b.logoUrl, { placeholder: 'https://… (PNG or JPG)' }),
+    notes: h('textarea.i', { style: { minHeight: '230px' }, placeholder: 'Important Information\n\nPlease pay by bank transfer in stated currency on this invoice. The details are below:\n\nBank Transfer:\nName:\nSort Code:\nAccount Number:\nIBAN:\nSWIFT:\n\nThank you' }, b.notes || ''),
+  };
+  const pw1 = inp('', { type: 'password', autocomplete: 'new-password' }), pw2 = inp('', { type: 'password', autocomplete: 'new-password' });
+  head(main, { eyebrow: me.email, title: 'My profile & invoicing', sub: 'These details fill the FROM side and the payment box of your invoices. Only you and admins can see them.', actions: [h('button.btn.primary', { onclick: save }, 'Save')] });
+  main.append(
+    h('div.panel', h('div.panel-h', h('h3', 'You')), h('div.grid2', field('Display name', f.name), field('Name on invoices', f.legal))),
+    h('div.panel', h('div.panel-h', h('h3', 'Invoice FROM')), h('div.grid2', field('Address', f.lines), h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } }, field('Phone', f.phone), field('Email (optional)', f.email))),
+      h('div', { style: { marginTop: '14px' } }, field('Logo URL', f.logo, 'Must be a public image link for it to show in Google Sheets (e.g. your logo on your website or GitHub Pages).'))),
+    h('div.panel', h('div.panel-h', h('h3', 'Numbering & terms')), h('div.grid3', field('Invoice prefix', f.prefix), field('Next invoice number', f.next), field('Payment terms (days)', f.terms)),
+      h('div', { style: { marginTop: '14px' } }, field('Convert totals to', f.home))),
+    h('div.panel', h('div.panel-h', h('h3', 'Important information box')), field('Shown at the bottom of every invoice — put your bank transfer details here', f.notes)),
+    h('div.panel', h('div.panel-h', h('h3', 'Change password')), h('div.grid3', field('New password', pw1), field('Repeat', pw2), h('div', { style: { alignSelf: 'end' } },
+      h('button.btn', { onclick: async () => { try { if (pw1.value.length < 6) throw new Error('Use at least 6 characters'); if (pw1.value !== pw2.value) throw new Error('Passwords don\'t match'); await S.store.changePassword(pw1.value); pw1.value = pw2.value = ''; toast('Password changed', 'ok'); } catch (e) { fail(e); } } }, 'Change password')))));
+  async function save() {
+    try {
+      const billing = { ...b, legalName: f.legal.value.trim(), lines: f.lines.value.trim(), phone: f.phone.value.trim(), email: f.email.value.trim(), homeCurrency: f.home.value,
+        invoicePrefix: f.prefix.value.trim(), nextInvoiceNo: Math.max(1, Math.floor(num(f.next.value)) || 1), paymentTermsDays: Math.max(0, Math.floor(num(f.terms.value))), logoUrl: f.logo.value.trim(), notes: f.notes.value };
+      await S.store.updateUser(me.id, { name: f.name.value.trim() || me.name, billing });
+      S.user = { ...S.user, name: f.name.value.trim() || me.name, billing };
+      toast('Profile saved', 'ok'); route();
+    } catch (e) { fail(e); }
+  }
+}
+
+boot();

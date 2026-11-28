@@ -1,0 +1,61 @@
+rules_version = '2';
+// AB LIVE Timesheets — paste this into Firebase console → Firestore Database → Rules → Publish.
+// Admins see and edit everything. Crew see only their own assignments (and the jobs they're on),
+// can edit their own profile/billing details, can record invoices they generate, and can edit
+// their own times only when the admin has ticked "Crew can log their own times" on that assignment.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function userPath(uid) { return /databases/$(database)/documents/users/$(uid); }
+    function hasProfile() { return signedIn() && exists(userPath(request.auth.uid)); }
+    function me() { return get(userPath(request.auth.uid)).data; }
+    function isActive() { return hasProfile() && me().active == true; }
+    function isAdmin() { return isActive() && me().role == 'admin'; }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+
+    // first-run flag: lets the very first person become admin, once
+    match /meta/setup {
+      allow read: if true;
+      allow create: if signedIn() && request.resource.data.adminUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    match /settings/{id} {
+      allow read: if isActive();
+      allow write: if isAdmin()
+        || (id == 'app' && signedIn() && getAfter(/databases/$(database)/documents/meta/setup).data.adminUid == request.auth.uid
+            && !exists(/databases/$(database)/documents/settings/app));
+    }
+
+    match /users/{uid} {
+      allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow create: if isAdmin()
+        || (signedIn() && uid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/meta/setup).data.adminUid == request.auth.uid
+            && request.resource.data.role == 'admin' && request.resource.data.active == true);
+      allow update: if isAdmin()
+        || (isActive() && uid == request.auth.uid && !changed().hasAny(['role', 'active', 'email']));
+      allow delete: if isAdmin();
+    }
+
+    match /clients/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    match /jobs/{jobId} {
+      allow read: if isAdmin()
+        || (isActive() && exists(/databases/$(database)/documents/assignments/$(jobId + '_' + request.auth.uid)));
+      allow write: if isAdmin();
+    }
+
+    match /assignments/{id} {
+      allow read: if isAdmin() || (isActive() && resource.data.userId == request.auth.uid);
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin()
+        || (isActive() && resource.data.userId == request.auth.uid && (
+              changed().hasOnly(['invoices', 'otInvoiced', 'updatedAt', 'updatedBy'])
+           || (resource.data.crewCanEdit == true
+               && changed().hasOnly(['days', 'invoices', 'otInvoiced', 'updatedAt', 'updatedBy']))));
+    }
+  }
+}
