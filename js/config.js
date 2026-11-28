@@ -5,14 +5,13 @@
       (same project as Firebase) and enable the Google Sheets API. See README.md.
    None of these values are secret — Firebase security comes from firestore.rules. */
 export const CONFIG = {
-  firebase: null,
-  // firebase: {
-  //   apiKey: '…',
-  //   authDomain: 'your-project.firebaseapp.com',
-  //   projectId: 'your-project',
-  //   storageBucket: 'your-project.appspot.com',
-  //   messagingSenderId: '…',
-  //   appId: '…',
-  // },
+  firebase: {
+    apiKey: 'AIzaSyAm3LLozI5h400tY3beQoiBBUo1wNECef0',
+    authDomain: 'ab-live-timesheets.firebaseapp.com',
+    projectId: 'ab-live-timesheets',
+    storageBucket: 'ab-live-timesheets.firebasestorage.app',
+    messagingSenderId: '294851495169',
+    appId: '1:294851495169:web:e7a2178abf72c5d103c700',
+  },
   googleClientId: '', // e.g. '1234567890-abc123.apps.googleusercontent.com'
 };
