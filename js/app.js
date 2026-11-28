@@ -123,6 +123,7 @@ async function route() {
     else if (p === 'clients' && isAdmin()) await pageClients(main);
     else if (p === 'settings' && isAdmin()) await pageSettings(main);
     else if (p === 'profile') await pageProfile(main);
+    else if (p === 'invoices') await pageInvoices(main);
     else main.replaceChildren(h('div.empty.big', 'Page not found.'));
   } catch (e) { main.replaceChildren(h('div.empty.big', friendly(e))); console.error(e); }
   window.scrollTo(0, 0);
@@ -132,8 +133,8 @@ const go = (hash) => { location.hash = hash; };
 function shell(active) {
   const link = (href, label, key) => h('a' + (active === key ? '.on' : ''), { href }, label);
   const nav = h('nav.nav',
-    isAdmin() ? [link('#/', 'Jobs', ''), link('#/mine', 'My timesheets', 'mine'), h('div.sec', 'Admin'), link('#/users', 'Users', 'users'), link('#/clients', 'Clients', 'clients'), link('#/settings', 'Settings', 'settings')]
-      : [link('#/', 'My jobs', '')],
+    isAdmin() ? [link('#/', 'Jobs', ''), link('#/mine', 'My timesheets', 'mine'), link('#/invoices', 'Invoices', 'invoices'), h('div.sec', 'Admin'), link('#/users', 'Users', 'users'), link('#/clients', 'Clients', 'clients'), link('#/settings', 'Settings', 'settings')]
+      : [link('#/', 'My jobs', ''), link('#/invoices', 'Invoices', 'invoices')],
     h('div.sec', 'Account'), link('#/profile', 'My profile & invoicing', 'profile'));
   const sh = h('div.shell',
     h('aside.side', h('a', { href: '#/' }, wordmark('.sm')), nav,
@@ -142,7 +143,9 @@ function shell(active) {
           h('button.btn.sm.ghost', { onclick: async () => { if (S.dirty && !(await confirmBox('Discard unsaved changes and sign out?', 'Sign out', true))) return; S.dirty = false; await S.store.signOut(); location.hash = ''; } }, 'Sign out')))),
     h('div', h('div.topbar', h('button.btn.icon', { onclick: () => sh.classList.toggle('open'), 'aria-label': 'Menu' }, '☰'), wordmark('.sm')), h('main.main')));
   sh.querySelector('.side').addEventListener('click', (e) => { if (e.target.closest('a')) sh.classList.remove('open'); });
+  const keep = $('.toasts');
   document.body.replaceChildren(sh);
+  if (keep) document.body.append(keep);
   return sh.querySelector('main');
 }
 
@@ -560,9 +563,12 @@ async function pageAssignment(main, id, tabArg) {
         h('td', full ? h('span.chip.good', 'Paid') : pd ? h('span.chip.warn', `Part paid`) : h('span.chip.dim', 'Unpaid')),
         h('td', h('div.row', { style: { justifyContent: 'flex-end', gap: '6px' } },
           h('button.btn.sm', { onclick: () => { try { openInvoiceWindow(i.snapshot || i); } catch (e) { fail(e); } } }, 'PDF'),
-          h('button.btn.sm', { onclick: () => sheetFor(buildInvoiceExport(i.snapshot)) , disabled: !i.snapshot }, 'Sheet'),
+          h('button.btn.sm', { onclick: () => sheetForModule(buildInvoiceExport(i.snapshot)) , disabled: !i.snapshot }, 'Sheet'),
           admin && !full ? h('button.btn.sm', { onclick: () => { A.payments.push({ id: 'p-' + Date.now().toString(36), date: todayIso(), amount: Math.round((i.amount - pd) * 100) / 100, invoiceNo: i.no, note: '' }); setDirty(); renderBody(); } }, 'Mark paid') : null,
-          admin ? h('button.btn.sm.ghost.danger', { onclick: async () => { if (await confirmBox(`Delete invoice #${i.no} from this timesheet? Overtime ticks stay as they are.`, 'Delete', true)) { A.invoices = A.invoices.filter((x) => x !== i); setDirty(); renderBody(); } } }, '✕') : null)));
+          !pd ? h('button.btn.sm.ghost.danger', { title: 'Delete invoice', onclick: async () => {
+            if (S.dirty) { toast('Save your changes first', 'err'); return; }
+            if (!(await confirmDeleteInvoice(i))) return;
+            try { const { freed } = await deleteInvoice(A, i); toast(`Invoice #${i.no} deleted${freed ? ' — number freed for reuse' : ''}`, 'ok'); renderBody(); } catch (e) { fail(e); } } }, '✕') : null)));
     }));
     const pay = h('tbody', A.payments.map((p) => h('tr',
       h('td', inp(p.date, { type: 'date', readonly: !admin, oninput: (e) => { p.date = e.target.value; setDirty(); } })),
@@ -591,18 +597,6 @@ async function pageAssignment(main, id, tabArg) {
       setDirty(false); toast('Saved', 'ok'); renderBody();
     } catch (e) { fail(e); }
   }
-  async function sheetFor(build) {
-    if (!CONFIG.googleClientId) {
-      await modal('Google Sheets export not connected', [h('p', 'To create Google Sheets, add a Google OAuth client ID to js/config.js and switch on the Google Sheets API — the README walks you through it (about 5 minutes).'),
-        h('p.muted', 'Everything else works without it, and invoices can always be saved as PDF.')], [{ label: 'OK', primary: true }]);
-      return;
-    }
-    try {
-      toast('Creating Google Sheet…');
-      const url = await createGoogleSheet(CONFIG.googleClientId, build);
-      await modal('Google Sheet created', [h('p', `"${build.title}" is in your Google Drive.`)], [{ label: 'Close' }, { label: 'Open sheet', primary: true, run: () => { window.open(url, '_blank', 'noopener'); } }]);
-    } catch (e) { fail(e); }
-  }
   async function hoursReport() {
     const ds = A.days.map((d) => d.date).sort();
     const from = inp(ds[0] || '', { type: 'date' }), to = inp(ds[ds.length - 1] || '', { type: 'date' });
@@ -620,7 +614,7 @@ async function pageAssignment(main, id, tabArg) {
         opts: { from: from.value, to: to.value, money: money_.checked, notes: notes_.checked } }, win);
     } catch (e) { fail(e); }
   }
-  async function exportSheet() { await tryLiveRate(cur, home()); await sheetFor(buildTimesheetExport({ a: { ...A, fxRate: fx(A, job) || A.fxRate }, job, user: owner })); }
+  async function exportSheet() { await tryLiveRate(cur, home()); await sheetForModule(buildTimesheetExport({ a: { ...A, fxRate: fx(A, job) || A.fxRate }, job, user: owner })); }
 
   async function newInvoice() {
     if (S.dirty) { toast('Save your changes first', 'err'); return; }
@@ -649,10 +643,15 @@ async function pageAssignment(main, id, tabArg) {
     };
     const record = async () => {
       const rec = invoiceRecord(inv);
-      A.invoices.push(rec);
+      rec.otMarked = [];
       if (markOt.checked && inv.items.some((i) => i.kind === 'ot')) {
-        for (const r of totals(A).rows) { const fl = (A.otInvoiced[r.day.date] = A.otInvoiced[r.day.date] || {}); if (r.t1Amt) fl.t1 = true; if (r.t2Amt) fl.t2 = true; }
+        for (const r of totals(A).rows) {
+          const fl = (A.otInvoiced[r.day.date] = { ...(A.otInvoiced[r.day.date] || {}) }); const m = { date: r.day.date };
+          if (r.t1Amt && !fl.t1) { fl.t1 = true; m.t1 = true; } if (r.t2Amt && !fl.t2) { fl.t2 = true; m.t2 = true; }
+          if (m.t1 || m.t2) rec.otMarked.push(m);
+        }
       }
+      A.invoices.push(rec);
       await S.store.saveAssignment(A);
       const b = owner?.billing || {}; const n = Number(b.nextInvoiceNo) || 1;
       if (owner && inv.no === `${b.invoicePrefix || ''}${n}`) { try { await S.store.updateUser(owner.id, { billing: { ...b, nextInvoiceNo: n + 1 } }); owner.billing = { ...b, nextInvoiceNo: n + 1 }; } catch (e) { /* not critical */ } }
@@ -675,7 +674,7 @@ async function pageAssignment(main, id, tabArg) {
     toast(`Invoice #${done.rec.no} saved`, 'ok');
     if (done.pdf) { try { openInvoiceWindow(done.rec.snapshot, pdfWin); } catch (e) { fail(e); } }
     renderBody();
-    if (done.sheet) await sheetFor(buildInvoiceExport(done.rec.snapshot));
+    if (done.sheet) await sheetForModule(buildInvoiceExport(done.rec.snapshot));
   }
 
   renderTabs(); renderBody();
@@ -693,6 +692,109 @@ async function shrinkImage(file) {
   if (out.length > 400e3) throw new Error('That logo is too detailed to store — try a simpler or smaller image');
   return out;
 }
+async function sheetForModule(build) {
+  if (!CONFIG.googleClientId) {
+    await modal('Google Sheets export not connected', [h('p', 'To create Google Sheets, add a Google OAuth client ID to js/config.js and switch on the Google Sheets API — the README walks you through it (about 5 minutes).'),
+      h('p.muted', 'Everything else works without it, and invoices can always be saved as PDF.')], [{ label: 'OK', primary: true }]);
+    return;
+  }
+  try {
+    toast('Creating Google Sheet…');
+    const url = await createGoogleSheet(CONFIG.googleClientId, build);
+    await modal('Google Sheet created', [h('p', `"${build.title}" is in your Google Drive.`)], [{ label: 'Close' }, { label: 'Open sheet', primary: true, run: () => { window.open(url, '_blank', 'noopener'); } }]);
+  } catch (e) { fail(e); }
+}
+
+/** Delete an invoice from an assignment and undo what creating it did:
+    un-ticks the overtime it marked as invoiced, frees its expenses, and gives the number back
+    if it was the most recent one. Refuses if a payment has been recorded against it. */
+async function deleteInvoice(a, inv) {
+  if ((a.payments || []).some((p) => String(p.invoiceNo) === String(inv.no))) throw new Error(`Invoice #${inv.no} has a payment recorded against it — remove the payment first.`);
+  a.invoices = (a.invoices || []).filter((x) => !(x === inv || (x.id && x.id === inv.id) || (!x.id && String(x.no) === String(inv.no))));
+  a.otInvoiced = { ...(a.otInvoiced || {}) };
+  if (Array.isArray(inv.otMarked)) {
+    for (const m of inv.otMarked) { const fl = { ...(a.otInvoiced[m.date] || {}) }; if (m.t1) delete fl.t1; if (m.t2) delete fl.t2; a.otInvoiced[m.date] = fl; }
+  } else if (Number(inv.breakdown?.ot) && !a.invoices.some((x) => Number(x.breakdown?.ot))) {
+    a.otInvoiced = {}; // older invoice without a record of what it ticked: clear if no other invoice covers overtime
+  }
+  await S.store.saveAssignment(a);
+  let freed = false;
+  try {
+    const owner = a.userId === S.user.id ? S.user : await S.store.getUser(a.userId);
+    const b = owner?.billing || {}; const n = Number(b.nextInvoiceNo) || 1;
+    if (n > 1 && String(inv.no) === `${b.invoicePrefix || ''}${n - 1}`) {
+      await S.store.updateUser(owner.id, { billing: { ...b, nextInvoiceNo: n - 1 } });
+      if (owner.id === S.user.id) S.user.billing = { ...b, nextInvoiceNo: n - 1 };
+      freed = true;
+    }
+  } catch (e) { /* number stays as is */ }
+  return { freed };
+}
+const invStatus = (a, inv) => {
+  const pd = (a.payments || []).filter((p) => String(p.invoiceNo) === String(inv.no)).reduce((s, p) => s + num(p.amount), 0);
+  return pd >= num(inv.amount) - 0.004 && pd > 0 ? 'paid' : pd > 0 ? 'part' : 'unpaid';
+};
+const statusChipInv = (st, overdue) => st === 'paid' ? h('span.chip.good', 'Paid') : st === 'part' ? h('span.chip.warn', 'Part paid') : overdue ? h('span.chip.live', 'Overdue') : h('span.chip.dim', 'Unpaid');
+async function confirmDeleteInvoice(inv) {
+  return confirmBox(`Delete invoice #${inv.no}? Any overtime and expenses on it go back to "not invoiced", and if it's your most recent invoice its number will be used again for the next one. This can't be undone.`, 'Delete invoice', true);
+}
+
+// ───────────────────────────── invoice archive
+async function pageInvoices(main) {
+  const admin = isAdmin();
+  const as = await S.store.listAssignments({});
+  const users = admin ? await S.store.listUsers() : [S.user];
+  const jobs = {};
+  if (admin) (await S.store.listJobs()).forEach((j) => { jobs[j.id] = j; });
+  else for (const a of as) { try { jobs[a.jobId] = jobs[a.jobId] || await S.store.getJob(a.jobId); } catch (e) { /* hidden */ } }
+  const today = todayIso();
+  const all = as.flatMap((a) => (a.invoices || []).map((inv) => ({ a, inv, job: jobs[a.jobId] || { name: 'Unknown job' }, user: users.find((u) => u.id === a.userId) || { name: a.userName } })))
+    .map((r) => ({ ...r, st: invStatus(r.a, r.inv), cur: r.job.currency || 'EUR' }))
+    .sort((x, y) => String(y.inv.date || '').localeCompare(String(x.inv.date || '')) || String(y.inv.no).localeCompare(String(x.inv.no), undefined, { numeric: true }));
+  head(main, { eyebrow: admin ? 'All crew' : S.user.name, title: 'Invoices', sub: 'Every invoice created. Re-open as PDF or Google Sheet, or delete the ones you don\'t need.' });
+  const q = inp('', { placeholder: 'Search number, job, client' + (admin ? ', crew' : '') + '…', style: { maxWidth: '320px' } });
+  const stSel = h('select.i', { style: { maxWidth: '170px' } }, [['', 'All statuses'], ['unpaid', 'Unpaid'], ['overdue', 'Overdue'], ['part', 'Part paid'], ['paid', 'Paid']].map(([v, l]) => h('option', { value: v }, l)));
+  const crewSel = admin ? h('select.i', { style: { maxWidth: '200px' } }, h('option', { value: '' }, 'All crew'), users.map((u) => h('option', { value: u.id }, u.name))) : null;
+  const tilesBox = h('div'), tableBox = h('div');
+  const draw = () => {
+    const term = q.value.trim().toLowerCase();
+    const rows = all.filter((r) => {
+      const overdue = r.st !== 'paid' && r.inv.due && r.inv.due < today;
+      if (stSel.value === 'overdue' ? !overdue : stSel.value && r.st !== stSel.value) return false;
+      if (crewSel && crewSel.value && r.a.userId !== crewSel.value) return false;
+      if (term && ![r.inv.no, r.job.name, r.job.billTo?.name, r.user.name, r.job.projectCode].some((x) => String(x || '').toLowerCase().includes(term))) return false;
+      return true;
+    });
+    const paidOf = (r) => (r.a.payments || []).filter((p) => String(p.invoiceNo) === String(r.inv.no)).reduce((s, p) => s + num(p.amount), 0);
+    tilesBox.replaceChildren(h('div.tiles',
+      tile('Invoices', rows.length, `${rows.filter((r) => r.st === 'paid').length} paid`),
+      tile('Invoiced', sumByCur(rows.map((r) => [r.cur, num(r.inv.amount)]))),
+      tile('Outstanding', sumByCur(rows.map((r) => [r.cur, num(r.inv.amount) - paidOf(r)])), `${rows.filter((r) => r.st !== 'paid' && r.inv.due && r.inv.due < today).length} overdue`, 'warn')));
+    tableBox.replaceChildren(h('div.panel', rows.length ? h('div.tbl-wrap', h('table.t',
+      h('thead', h('tr', ['Invoice', 'Date', 'Due', 'Job', admin ? 'Crew' : null, 'Bill to', 'Amount', 'Status', ''].filter((x) => x !== null).map((x) => h('th' + (x === 'Amount' ? '.num' : ''), x)))),
+      h('tbody', rows.map((r) => {
+        const overdue = r.st !== 'paid' && r.inv.due && r.inv.due < today;
+        return h('tr',
+          h('td.strong', '#' + r.inv.no), h('td.mono', r.inv.date ? fmtDate(r.inv.date, 'short') : ''), h('td.mono' + (overdue ? '.bad-t' : ''), r.inv.due ? fmtDate(r.inv.due, 'short') : ''),
+          h('td', h('a.rowlink', { href: `#/a/${encodeURIComponent(r.a.id)}/money` }, r.job.name)), admin ? h('td', r.user.name || '') : null,
+          h('td', r.inv.snapshot?.billTo?.name || r.job.billTo?.name || ''), h('td.num', money(r.inv.amount, r.cur)), h('td', statusChipInv(r.st, overdue)),
+          h('td', h('div.row', { style: { justifyContent: 'flex-end', gap: '6px', flexWrap: 'nowrap' } },
+            h('button.btn.sm', { onclick: () => { try { openInvoiceWindow(r.inv.snapshot || r.inv); } catch (e) { fail(e); } } }, 'PDF'),
+            h('button.btn.sm', { disabled: !r.inv.snapshot, onclick: () => sheetForModule(buildInvoiceExport(r.inv.snapshot)) }, 'Sheet'),
+            h('button.btn.sm.ghost.danger', { title: r.st === 'unpaid' ? 'Delete invoice' : 'Has a payment recorded', disabled: r.st !== 'unpaid', onclick: async () => {
+              if (!(await confirmDeleteInvoice(r.inv))) return;
+              try { const fresh = await S.store.getAssignment(r.a.id); const target = (fresh.invoices || []).find((x) => (r.inv.id && x.id === r.inv.id) || String(x.no) === String(r.inv.no));
+                if (!target) throw new Error('That invoice was already removed');
+                const { freed } = await deleteInvoice(fresh, target); toast(`Invoice #${r.inv.no} deleted${freed ? ' — number freed for reuse' : ''}`, 'ok'); route();
+              } catch (e) { fail(e); } } }, 'Delete'))));
+      }))))
+      : h('div.empty.big', all.length ? 'No invoices match.' : 'No invoices yet. Generate one from a timesheet.')));
+  };
+  [q, stSel, crewSel].filter(Boolean).forEach((el) => el.addEventListener('input', draw));
+  main.append(h('div.row', { style: { marginBottom: '14px' } }, q, stSel, crewSel), tilesBox, tableBox);
+  draw();
+}
+
 function kv(pairs) { return h('table.t', { style: { fontSize: '14px' } }, h('tbody', pairs.map(([k, v]) => h('tr', h('td.muted', k), h('td.num', v))))); }
 
 // ───────────────────────────── admin: users
