@@ -5,6 +5,7 @@ import { createLocalStore } from './store-local.js';
 import { buildTimesheetExport, buildInvoiceExport, createGoogleSheet } from './sheets.js';
 import { draftInvoice, invoiceRecord, openInvoiceWindow } from './invoice.js';
 import { tryLiveRate, cachedRate } from './fx.js';
+import { openHoursReport } from './report.js';
 
 // ───────────────────────────── tiny DOM helpers
 function h(sel, ...args) {
@@ -146,9 +147,9 @@ function shell(active) {
 }
 
 function head(main, { eyebrow, title, sub, actions, crumbs }) {
-  main.replaceChildren(
+  main.replaceChildren(...[
     crumbs ? h('div.crumbs', crumbs.flatMap((c, i) => [i ? ' / ' : '', c[1] ? h('a', { href: c[1] }, c[0]) : c[0]])) : null,
-    h('div.page-head', h('div', eyebrow ? h('div.eyebrow', eyebrow) : null, h('h1', title), sub ? h('div.sub', sub) : null), h('div.spacer'), h('div.row', actions || [])));
+    h('div.page-head', h('div', eyebrow ? h('div.eyebrow', eyebrow) : null, h('h1', title), sub ? h('div.sub', sub) : null), h('div.spacer'), h('div.row', actions || []))].filter(Boolean));
 }
 
 // ───────────────────────────── login / first run
@@ -371,7 +372,7 @@ async function pageAssignment(main, id, tabArg) {
     sub: h('span.row', statusChip(job.status), h('span.mono', `${A.days.length} days · ${cur}${home() !== cur ? ' → ' + home() : ''}`), canDays && !admin ? h('span.chip.info', 'You can log your times') : null),
     actions: [
       h('button.btn', { onclick: exportSheet }, 'Export to Google Sheets'),
-      h('button.btn', { onclick: () => window.print() }, 'Print'),
+      h('button.btn', { onclick: hoursReport }, 'Hours report (PDF)'),
       h('button.btn.primary', { onclick: newInvoice }, 'Generate invoice'),
     ],
   });
@@ -602,6 +603,24 @@ async function pageAssignment(main, id, tabArg) {
       await modal('Google Sheet created', [h('p', `"${build.title}" is in your Google Drive.`)], [{ label: 'Close' }, { label: 'Open sheet', primary: true, run: () => { window.open(url, '_blank', 'noopener'); } }]);
     } catch (e) { fail(e); }
   }
+  async function hoursReport() {
+    const ds = A.days.map((d) => d.date).sort();
+    const from = inp(ds[0] || '', { type: 'date' }), to = inp(ds[ds.length - 1] || '', { type: 'date' });
+    const cb = (on, label) => { const i = h('input', { type: 'checkbox', checked: on }); return [i, h('label.check', i, label)]; };
+    const [money_, moneyL] = cb(false, 'Show pay amounts (day rates and overtime)');
+    const [notes_, notesL] = cb(true, 'Show day notes');
+    const [sig_, sigL] = cb(true, 'Add signature lines (crew + approved by)');
+    let win = null;
+    const ok = await modal('Hours report', [
+      h('p.muted', { style: { margin: 0 } }, 'A clean record of the hours worked, for sending with your invoice as proof. It opens as a page you can save as a PDF.'),
+      h('div.grid2', field('From', from), field('To', to)), moneyL, notesL, sigL,
+    ], [{ label: 'Cancel' }, { label: 'Open report', primary: true, run: () => { if (from.value && to.value && to.value < from.value) throw new Error('"To" is before "From"'); win = window.open('', '_blank'); return true; } }]);
+    if (!ok) return;
+    try {
+      openHoursReport({ a: A, job, user: owner || { name: A.userName }, company: S.settings.company || 'AB LIVE',
+        opts: { from: from.value, to: to.value, money: money_.checked, notes: notes_.checked, signature: sig_.checked } }, win);
+    } catch (e) { fail(e); }
+  }
   async function exportSheet() { await tryLiveRate(cur, home()); await sheetFor(buildTimesheetExport({ a: { ...A, fxRate: fx(A, job) || A.fxRate }, job, user: owner })); }
 
   async function newInvoice() {
@@ -661,6 +680,19 @@ async function pageAssignment(main, id, tabArg) {
   }
 
   renderTabs(); renderBody();
+}
+/** Read an image file and return a small data URL (max 600×240, under ~300 KB) so it fits on the profile. */
+async function shrinkImage(file) {
+  if (file.size > 8e6) throw new Error('That image is over 8 MB — pick a smaller file');
+  const url = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error('Could not read the file')); r.readAsDataURL(file); });
+  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('That file isn\'t an image we can read')); i.src = url; });
+  const k = Math.min(1, 600 / (img.naturalWidth || 600), 240 / (img.naturalHeight || 240));
+  const c = document.createElement('canvas'); c.width = Math.max(1, Math.round((img.naturalWidth || 600) * k)); c.height = Math.max(1, Math.round((img.naturalHeight || 240) * k));
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  let out = c.toDataURL('image/png');
+  if (out.length > 300e3) out = c.toDataURL('image/jpeg', 0.85);
+  if (out.length > 400e3) throw new Error('That logo is too detailed to store — try a simpler or smaller image');
+  return out;
 }
 function kv(pairs) { return h('table.t', { style: { fontSize: '14px' } }, h('tbody', pairs.map(([k, v]) => h('tr', h('td.muted', k), h('td.num', v))))); }
 
@@ -732,7 +764,7 @@ async function pageProfile(main) {
   const f = {
     name: inp(me.name), legal: inp(b.legalName, { placeholder: 'Name as it appears on invoices' }), lines: h('textarea.i', { placeholder: 'Street\nTown\nPostcode' }, b.lines || ''),
     phone: inp(b.phone), email: inp(b.email, { type: 'email' }), home: h('select.i', curOpts(b.homeCurrency)), prefix: inp(b.invoicePrefix, { placeholder: 'optional, e.g. AB-' }),
-    next: inp(b.nextInvoiceNo, { type: 'number', min: '1' }), terms: inp(b.paymentTermsDays, { type: 'number', min: '0' }), logo: inp(b.logoUrl, { placeholder: 'https://… (PNG or JPG)' }),
+    next: inp(b.nextInvoiceNo, { type: 'number', min: '1' }), terms: inp(b.paymentTermsDays, { type: 'number', min: '0' }), logo: inp(/^data:/.test(b.logoUrl || '') ? '' : b.logoUrl, { placeholder: 'https://… (PNG or JPG)' }),
     notes: h('textarea.i', { style: { minHeight: '230px' }, placeholder: 'Important Information\n\nPlease pay by bank transfer in stated currency on this invoice. The details are below:\n\nBank Transfer:\nName:\nSort Code:\nAccount Number:\nIBAN:\nSWIFT:\n\nThank you' }, b.notes || ''),
   };
   const pw1 = inp('', { type: 'password', autocomplete: 'new-password' }), pw2 = inp('', { type: 'password', autocomplete: 'new-password' });
@@ -740,16 +772,32 @@ async function pageProfile(main) {
   main.append(
     h('div.panel', h('div.panel-h', h('h3', 'You')), h('div.grid2', field('Display name', f.name), field('Name on invoices', f.legal))),
     h('div.panel', h('div.panel-h', h('h3', 'Invoice FROM')), h('div.grid2', field('Address', f.lines), h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } }, field('Phone', f.phone), field('Email (optional)', f.email))),
-      h('div', { style: { marginTop: '14px' } }, field('Logo URL', f.logo, 'Must be a public image link for it to show in Google Sheets (e.g. your logo on your website or GitHub Pages).'))),
+      logoPanel()),
     h('div.panel', h('div.panel-h', h('h3', 'Numbering & terms')), h('div.grid3', field('Invoice prefix', f.prefix), field('Next invoice number', f.next), field('Payment terms (days)', f.terms)),
       h('div', { style: { marginTop: '14px' } }, field('Convert totals to', f.home))),
     h('div.panel', h('div.panel-h', h('h3', 'Important information box')), field('Shown at the bottom of every invoice — put your bank transfer details here', f.notes)),
     h('div.panel', h('div.panel-h', h('h3', 'Change password')), h('div.grid3', field('New password', pw1), field('Repeat', pw2), h('div', { style: { alignSelf: 'end' } },
       h('button.btn', { onclick: async () => { try { if (pw1.value.length < 6) throw new Error('Use at least 6 characters'); if (pw1.value !== pw2.value) throw new Error('Passwords don\'t match'); await S.store.changePassword(pw1.value); pw1.value = pw2.value = ''; toast('Password changed', 'ok'); } catch (e) { fail(e); } } }, 'Change password')))));
+  function logoPanel() {
+    const prev = h('div', { style: { width: '220px', height: '90px', borderRadius: '8px', border: '1px dashed var(--line2)', display: 'grid', placeItems: 'center', background: '#fff', overflow: 'hidden' } });
+    const show = () => { const src = b.logoUrl || ''; prev.replaceChildren(src ? h('img', { src, alt: 'Logo', style: { maxWidth: '200px', maxHeight: '76px', objectFit: 'contain' } }) : h('span', { style: { color: '#888', fontSize: '13px' } }, 'No logo')); };
+    const file = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/svg+xml,image/webp', style: { display: 'none' }, onchange: async () => {
+      const fl = file.files[0]; if (!fl) return;
+      try { b.logoUrl = await shrinkImage(fl); f.logo.value = ''; show(); toast('Logo ready — press Save', 'ok'); } catch (e) { fail(e); }
+    } });
+    f.logo.addEventListener('input', () => { b.logoUrl = f.logo.value.trim(); show(); });
+    show();
+    return h('div', { style: { marginTop: '14px' } }, h('label.f', 'Logo'),
+      h('div.row', { style: { marginTop: '6px', alignItems: 'flex-start', gap: '16px' } }, prev,
+        h('div', { style: { flex: 1, minWidth: '240px', display: 'flex', flexDirection: 'column', gap: '8px' } },
+          h('div.row', h('button.btn.sm', { onclick: () => file.click() }, 'Upload logo'), h('button.btn.sm.ghost', { onclick: () => { b.logoUrl = ''; f.logo.value = ''; show(); } }, 'Remove'), file),
+          field('…or link to an image', f.logo),
+          h('span.hint', 'Shows at the top of your invoices and hours reports. An uploaded logo appears on PDFs; for it to also appear in Google Sheets invoices, use a public image link instead.'))));
+  }
   async function save() {
     try {
       const billing = { ...b, legalName: f.legal.value.trim(), lines: f.lines.value.trim(), phone: f.phone.value.trim(), email: f.email.value.trim(), homeCurrency: f.home.value,
-        invoicePrefix: f.prefix.value.trim(), nextInvoiceNo: Math.max(1, Math.floor(num(f.next.value)) || 1), paymentTermsDays: Math.max(0, Math.floor(num(f.terms.value))), logoUrl: f.logo.value.trim(), notes: f.notes.value };
+        invoicePrefix: f.prefix.value.trim(), nextInvoiceNo: Math.max(1, Math.floor(num(f.next.value)) || 1), paymentTermsDays: Math.max(0, Math.floor(num(f.terms.value))), logoUrl: f.logo.value.trim() || (/^data:/.test(b.logoUrl || '') ? b.logoUrl : ''), notes: f.notes.value };
       await S.store.updateUser(me.id, { name: f.name.value.trim() || me.name, billing });
       S.user = { ...S.user, name: f.name.value.trim() || me.name, billing };
       toast('Profile saved', 'ok'); route();
