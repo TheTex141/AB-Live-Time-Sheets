@@ -174,7 +174,8 @@ async function renderLogin() {
   S.store.mode === 'demo' ? h('div.banner', 'Demo mode — data is saved in this browser only. Sign in as admin@demo.local or crew@demo.local, password demo1234.') : null,
   setup ? field('Name', name) : null, field('Email', email), field('Password', pw), err, btn,
   !setup ? h('button.btn.ghost.sm', { type: 'button', onclick: async () => { try { if (!email.value.trim()) throw new Error('Type your email above first'); await S.store.resetPassword(email.value); toast('Password reset email sent.', 'ok'); } catch (ex) { err.textContent = friendly(ex); } } }, 'Forgot password?') : null);
-  document.body.replaceChildren(h('div.login', h('div.box', h('div', { style: { display: 'flex', justifyContent: 'center' } }, wordmark('.lg')), form)));
+  document.body.replaceChildren(h('div.login', h('div.box', h('div', { style: { display: 'flex', justifyContent: 'center' } }, wordmark('.lg')), form,
+    h('div.small', { style: { textAlign: 'center' } }, h('a.muted', { href: 'privacy.html' }, 'Privacy policy')))));
   email.focus();
 }
 

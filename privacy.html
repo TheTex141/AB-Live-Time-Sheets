@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#06080C">
+<title>Privacy · AB LIVE Timesheets</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@600;700;800&display=swap">
+<style>
+  body { margin: 0; font: 16px/1.6 'Barlow', system-ui, Arial, sans-serif; color: #D9DADC;
+    background: radial-gradient(1100px 700px at 85% -10%, rgba(46,98,180,.28), transparent 70%), #06080C; background-attachment: fixed; }
+  main { max-width: 760px; margin: 0 auto; padding: 48px 22px 80px; }
+  .wm { display: flex; align-items: center; gap: 6px; font: 800 30px/1 'Barlow Condensed', 'Arial Narrow', sans-serif; color: #F2F2F2; text-decoration: none; }
+  .wm span:last-child { background: #E3141F; color: #fff; font-style: italic; font-size: 22px; padding: 3px 7px 2px; border-radius: 3px; }
+  h1 { font: 800 36px/1.1 'Barlow Condensed', 'Arial Narrow', sans-serif; text-transform: uppercase; color: #F2F2F2; margin: 34px 0 6px; }
+  h2 { font: 700 19px/1.2 'Barlow Condensed', 'Arial Narrow', sans-serif; text-transform: uppercase; letter-spacing: .08em; color: #F2F2F2; margin: 30px 0 8px; }
+  .muted { color: #8A8D93; font-size: 14px; }
+  a { color: #F2F2F2; } ul { padding-left: 20px; } li { margin: 4px 0; }
+  .card { background: #0E1117; border: 1px solid #1E2025; border-radius: 10px; padding: 4px 22px 18px; margin-top: 22px; }
+</style>
+</head>
+<body>
+<main>
+  <a class="wm" href="./"><span>AB</span><span>LIVE</span></a>
+  <h1>Privacy policy</h1>
+  <div class="muted">AB LIVE Timesheets · Last updated 28 November 2026</div>
+
+  <div class="card">
+    <h2>Who runs this</h2>
+    <p>AB LIVE Timesheets is a private tool run by AB LIVE (Alex Bloch, Bristol, UK) for recording work hours, overtime and invoices for crew booked on AB LIVE jobs. Contact: <a href="mailto:rexbloch@gmail.com">rexbloch@gmail.com</a>.</p>
+
+    <h2>What we store</h2>
+    <ul>
+      <li>Your account: name, email address and role. Passwords are handled by Google Firebase Authentication and are never visible to us.</li>
+      <li>Job and timesheet data: dates, start and finish times, rates, overtime, expenses, invoices and payments.</li>
+      <li>Your invoicing details, if you add them: the address, phone number, logo link and payment details you choose to show on your invoices.</li>
+    </ul>
+
+    <h2>Where it is kept and who can see it</h2>
+    <p>Data is stored in Google Cloud Firestore (Firebase) in the London region (europe-west2). Crew members can only see their own jobs, timesheets and profile. Admins of this tool can see all jobs and timesheets so they can manage bookings and payments. We don't sell or share your data with anyone else, and we don't use it for advertising.</p>
+
+    <h2>Google Sheets export</h2>
+    <p>If you choose <em>Export to Google Sheets</em>, Google asks your permission for this app to create files in your Google Drive. The permission used (<code>drive.file</code>) only lets the app create and edit the spreadsheets it makes for you. It can't see or change any of your other Drive files. The access token stays in your browser for that session and isn't stored by us. You can remove the permission at any time at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</p>
+    <p>The app's use of information received from Google APIs follows the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+
+    <h2>Other services</h2>
+    <p>Exchange rates are fetched from public rate services (Frankfurter, which uses European Central Bank data, and open.er-api.com). No personal data is sent to them. Your browser also stores a cache of rates and, in demo mode, demo data locally.</p>
+
+    <h2>Your choices</h2>
+    <p>You can update your profile and invoicing details at any time under <em>My profile &amp; invoicing</em>. To have your account or data deleted, email the contact address above.</p>
+  </div>
+</main>
+</body>
+</html>
