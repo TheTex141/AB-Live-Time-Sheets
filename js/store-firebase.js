@@ -39,20 +39,51 @@ export async function createFirebaseStore(config) {
       return !s.exists();
     },
     /** first-run: create the very first admin (allowed only while meta/setup doesn't exist) */
-    async setupAdmin({ email, password, name }) {
+    async setupAdmin({ email, password, name, username }) {
       const cred = await authMod.createUserWithEmailAndPassword(auth, email, password);
       const b = fs.writeBatch(db);
       b.set(d('meta', 'setup'), { adminUid: cred.user.uid, at: Date.now() });
-      b.set(d('users', cred.user.uid), { email, name, role: 'admin', active: true, billing: { legalName: name, homeCurrency: 'GBP', nextInvoiceNo: 1 } });
+      b.set(d('users', cred.user.uid), clean({ email, name, username: username || undefined, role: 'admin', active: true, billing: { legalName: name, homeCurrency: 'GBP', nextInvoiceNo: 1 } }));
+      if (username) b.set(d('usernames', username), { uid: cred.user.uid, email });
       b.set(d('settings', 'app'), { company: 'AB LIVE', tagline: 'Timesheets', homeCurrency: 'GBP' });
       await b.commit();
       current = await getProfile(cred.user.uid);
       return current;
     },
-    async signIn(email, password) { await authMod.signInWithEmailAndPassword(auth, email.trim(), password); },
+    /** Sign in with an email address or a username (looked up in /usernames). */
+    async signIn(id, password) {
+      let email = String(id || '').trim();
+      if (!email.includes('@')) {
+        const s = await fs.getDoc(d('usernames', email.toLowerCase()));
+        if (!s.exists()) throw new Error('Wrong username or password');
+        email = s.data().email;
+      }
+      await authMod.signInWithEmailAndPassword(auth, email, password);
+    },
     async signOut() { await authMod.signOut(auth); },
-    async resetPassword(email) { await authMod.sendPasswordResetEmail(auth, email.trim()); },
-    async changePassword(pw) { if (!auth.currentUser) throw new Error('Not signed in'); await authMod.updatePassword(auth.currentUser, pw); },
+    async resetPassword(id) {
+      let email = String(id || '').trim();
+      if (!email.includes('@')) { const s = await fs.getDoc(d('usernames', email.toLowerCase())); if (!s.exists()) throw new Error('No account with that username'); email = s.data().email; }
+      await authMod.sendPasswordResetEmail(auth, email);
+    },
+    async changePassword(pw) {
+      if (!auth.currentUser) throw new Error('Not signed in');
+      await authMod.updatePassword(auth.currentUser, pw);
+      if (current?.mustChangePassword) { await fs.updateDoc(d('users', current.id), { mustChangePassword: false }); current.mustChangePassword = false; }
+    },
+    async usernameTaken(username) { return (await fs.getDoc(d('usernames', username))).exists(); },
+    /** Admin: give a user a username (or change it). */
+    async setUsername(uid, username, email) {
+      const b = fs.writeBatch(db);
+      const prev = (await fs.getDoc(d('users', uid))).data()?.username;
+      if (username && username !== prev) {
+        if ((await fs.getDoc(d('usernames', username))).exists()) throw new Error(`The username "${username}" is already taken`);
+        b.set(d('usernames', username), { uid, email });
+      }
+      if (prev && prev !== username) b.delete(d('usernames', prev));
+      b.update(d('users', uid), { username: username || fs.deleteField() });
+      await b.commit();
+    },
 
     async getSettings() { const s = await fs.getDoc(d('settings', 'app')); return s.exists() ? s.data() : {}; },
     async saveSettings(s) { await fs.setDoc(d('settings', 'app'), clean(s), { merge: true }); },
@@ -62,19 +93,21 @@ export async function createFirebaseStore(config) {
       const q = await fs.getDocs(col('users'));
       return q.docs.map((x) => ({ id: x.id, ...x.data() })).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
     },
-    /** Admin creates a login without being signed out: use a throwaway second app instance,
-        then email the person a link to set their own password. */
-    async createUser({ email, name, role }) {
+    /** Admin creates a login with a username + temporary password, without being signed out
+        (uses a throwaway second app instance). The person must change the password on first sign-in. */
+    async createUser({ email, name, role, username, password }) {
+      if (username && (await fs.getDoc(d('usernames', username))).exists()) throw new Error(`The username "${username}" is already taken`);
       const second = appMod.initializeApp(config, 'create-' + Date.now());
       const a2 = authMod.getAuth(second);
-      const tmp = crypto.getRandomValues(new Uint32Array(4)).join('-') + 'Aa!';
       try {
-        const cred = await authMod.createUserWithEmailAndPassword(a2, email.trim(), tmp);
-        await fs.setDoc(d('users', cred.user.uid), clean({ email: email.trim(), name, role: role || 'crew', active: true,
+        const cred = await authMod.createUserWithEmailAndPassword(a2, email.trim(), password);
+        const b = fs.writeBatch(db);
+        b.set(d('users', cred.user.uid), clean({ email: email.trim(), name, username: username || undefined, role: role || 'crew', active: true, mustChangePassword: true,
           billing: { legalName: name, homeCurrency: 'GBP', nextInvoiceNo: 1 } }));
+        if (username) b.set(d('usernames', username), { uid: cred.user.uid, email: email.trim() });
+        await b.commit();
         await authMod.signOut(a2);
-        await authMod.sendPasswordResetEmail(auth, email.trim());
-        return { id: cred.user.uid, note: `Account created. ${email} has been emailed a link to set their password.` };
+        return { id: cred.user.uid };
       } finally {
         try { await appMod.deleteApp(second); } catch (e) { /* ignore */ }
       }

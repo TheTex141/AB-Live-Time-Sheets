@@ -11,10 +11,10 @@ function save(db) { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch
 const clone = (x) => (x === undefined ? x : JSON.parse(JSON.stringify(x)));
 
 function seed() {
-  const admin = { id: 'demo-admin', email: 'admin@demo.local', name: 'Demo Admin', role: 'admin', active: true, password: 'demo1234',
+  const admin = { id: 'demo-admin', email: 'admin@demo.local', username: 'admin', name: 'Demo Admin', role: 'admin', active: true, password: 'demo1234',
     billing: { legalName: 'Demo Admin', lines: 'AB LIVE\nBristol\nUnited Kingdom', phone: '+44 0000 000000', email: 'admin@demo.local',
       notes: 'Important Information\n\nPlease pay by bank transfer in the stated currency.\n\nBank Transfer:\nName: Demo Admin\nSort Code: 00-00-00\nAccount Number: 00000000\n\nThank you', invoicePrefix: '', nextInvoiceNo: 261, homeCurrency: 'GBP' } };
-  const crew = { id: 'demo-crew', email: 'crew@demo.local', name: 'Sam Crew', role: 'crew', active: true, password: 'demo1234',
+  const crew = { id: 'demo-crew', email: 'crew@demo.local', username: 'sam', name: 'Sam Crew', role: 'crew', active: true, password: 'demo1234',
     billing: { legalName: 'Sam Crew', lines: '1 Example Street\nBristol\nBS1 1AA', phone: '+44 0000 111111', email: 'crew@demo.local',
       notes: 'Important Information\n\nPlease pay by bank transfer in the stated currency.\n\nBank details: (add yours in My profile)\n\nThank you', invoicePrefix: 'SC-', nextInvoiceNo: 1, homeCurrency: 'GBP' } };
   const job = { id: 'job-demo', name: 'Demo Esports Stockholm', role: 'Broadcast Engineer', status: 'live', currency: 'EUR', location: 'Stockholm',
@@ -53,15 +53,22 @@ export function createLocalStore() {
     async init() { return true; },
     onAuth(cb) { listener = cb; setTimeout(() => cb(strip(me())), 0); },
     async needsSetup() { return false; },
-    async signIn(email, password) {
-      const u = Object.values(db.users).find((x) => x.email.toLowerCase() === String(email).trim().toLowerCase());
-      if (!u || u.password !== password) throw new Error('Wrong email or password');
+    async signIn(id, password) {
+      const key = String(id).trim().toLowerCase();
+      const u = Object.values(db.users).find((x) => x.email.toLowerCase() === key || (x.username || '') === key);
+      if (!u || u.password !== password) throw new Error('Wrong username or password');
       if (!u.active) throw new Error('This account has been disabled');
       db.session = u.id; touch(); listener?.(strip(u));
     },
     async signOut() { db.session = null; touch(); listener?.(null); },
     async resetPassword() { throw new Error('Password reset emails are not sent in demo mode. Demo passwords are demo1234.'); },
-    async changePassword(pw) { const u = me(); if (!u) throw new Error('Not signed in'); u.password = pw; touch(); },
+    async changePassword(pw) { const u = me(); if (!u) throw new Error('Not signed in'); u.password = pw; u.mustChangePassword = false; touch(); },
+    async usernameTaken(username) { return Object.values(db.users).some((u) => u.username === username); },
+    async setUsername(uid, username) {
+      requireAdmin();
+      if (username && Object.values(db.users).some((u) => u.id !== uid && u.username === username)) throw new Error(`The username "${username}" is already taken`);
+      db.users[uid].username = username || undefined; touch();
+    },
     async resetDemo() { localStorage.removeItem(KEY); db = seed(); save(db); },
 
     async getSettings() { return clone(db.settings); },
@@ -69,13 +76,14 @@ export function createLocalStore() {
 
     async getUser(id) { return strip(db.users[id]); },
     async listUsers() { requireAdmin(); return Object.values(db.users).map(strip).sort((a, b) => a.name.localeCompare(b.name)); },
-    async createUser({ email, name, role }) {
+    async createUser({ email, name, role, username, password }) {
       requireAdmin();
       if (Object.values(db.users).some((u) => u.email.toLowerCase() === email.toLowerCase())) throw new Error('That email already has an account');
+      if (username && Object.values(db.users).some((u) => u.username === username)) throw new Error(`The username "${username}" is already taken`);
       const id = 'u-' + uid();
-      db.users[id] = { id, email, name, role: role || 'crew', active: true, password: 'demo1234', billing: { legalName: name, homeCurrency: db.settings.homeCurrency || 'GBP', nextInvoiceNo: 1 } };
+      db.users[id] = { id, email, name, username, role: role || 'crew', active: true, password, mustChangePassword: true, billing: { legalName: name, homeCurrency: db.settings.homeCurrency || 'GBP', nextInvoiceNo: 1 } };
       touch();
-      return { id, note: 'Demo account created with password demo1234.' };
+      return { id };
     },
     async updateUser(id, patch) {
       const u = db.users[id]; if (!u) throw new Error('No such user');

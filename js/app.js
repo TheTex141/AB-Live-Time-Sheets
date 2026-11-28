@@ -42,7 +42,7 @@ function toast(msg, kind) {
 function fail(e) { console.error(e); toast(friendly(e), 'err'); }
 function friendly(e) {
   const m = String(e?.code || e?.message || e);
-  if (/invalid-credential|wrong-password|user-not-found|invalid-login/.test(m)) return 'Wrong email or password.';
+  if (/invalid-credential|wrong-password|user-not-found|invalid-login/.test(m)) return 'Wrong username or password.';
   if (/email-already-in-use/.test(m)) return 'That email already has an account.';
   if (/weak-password/.test(m)) return 'Password must be at least 6 characters.';
   if (/permission-denied|insufficient permissions/i.test(m)) return 'You don\'t have permission to do that.';
@@ -110,6 +110,7 @@ async function route() {
   }
   lastHash = location.hash;
   if (!S.user) return renderLogin();
+  if (S.user.mustChangePassword) return renderForceChange();
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   const main = shell(parts[0] || '');
   main.append(h('div.empty', 'Loading…'));
@@ -161,27 +162,88 @@ async function renderLogin() {
   const err = h('div.err');
   let setup = false;
   try { setup = await S.store.needsSetup(); } catch (e) { /* offline or rules not deployed */ }
-  const email = inp('', { type: 'email', autocomplete: 'username', placeholder: 'you@example.com' });
+  const ident = inp('', { type: setup ? 'email' : 'text', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', placeholder: setup ? 'you@example.com' : 'Username or email' });
   const pw = inp('', { type: 'password', autocomplete: setup ? 'new-password' : 'current-password' });
   const name = inp('', { placeholder: 'Your name' });
+  const uname = inp('', { autocapitalize: 'none', spellcheck: 'false', placeholder: 'e.g. alex' });
+  name.addEventListener('input', () => { if (!uname.dataset.touched) uname.value = suggestUsername(name.value); });
+  uname.addEventListener('input', () => { uname.dataset.touched = '1'; });
   const btn = h('button.btn.primary', { type: 'submit' }, setup ? 'Create admin account' : 'Sign in');
   const form = h('form.panel', {
     onsubmit: async (e) => {
       e.preventDefault(); err.textContent = ''; btn.disabled = true;
       try {
-        if (setup) { if (!name.value.trim()) throw new Error('Enter your name'); await S.store.setupAdmin({ email: email.value.trim(), password: pw.value, name: name.value.trim() }); }
-        else await S.store.signIn(email.value, pw.value);
+        if (setup) {
+          if (!name.value.trim()) throw new Error('Enter your name');
+          const u = cleanUsername(uname.value); if (uname.value.trim() && !u) throw new Error('Usernames can use letters, numbers, dots, dashes and underscores (3–30 characters)');
+          await S.store.setupAdmin({ email: ident.value.trim(), password: pw.value, name: name.value.trim(), username: u || undefined });
+        } else await S.store.signIn(ident.value, pw.value);
       } catch (ex) { err.textContent = friendly(ex); btn.disabled = false; }
     },
   },
   h('h2', setup ? 'First-time setup' : 'Sign in'),
   setup ? h('div.banner.info', 'No admin exists yet. The account you create now becomes the admin.') : null,
-  S.store.mode === 'demo' ? h('div.banner', 'Demo mode — data is saved in this browser only. Sign in as admin@demo.local or crew@demo.local, password demo1234.') : null,
-  setup ? field('Name', name) : null, field('Email', email), field('Password', pw), err, btn,
-  !setup ? h('button.btn.ghost.sm', { type: 'button', onclick: async () => { try { if (!email.value.trim()) throw new Error('Type your email above first'); await S.store.resetPassword(email.value); toast('Password reset email sent.', 'ok'); } catch (ex) { err.textContent = friendly(ex); } } }, 'Forgot password?') : null);
+  S.store.mode === 'demo' ? h('div.banner', 'Demo mode — data is saved in this browser only. Sign in as admin or sam, password demo1234.') : null,
+  setup ? field('Name', name) : null, setup ? field('Username', uname, 'Optional — lets you sign in without typing your email') : null,
+  field(setup ? 'Email' : 'Username or email', ident), field('Password', pw), err, btn,
+  !setup ? h('button.btn.ghost.sm', { type: 'button', onclick: async () => { try { if (!ident.value.trim()) throw new Error('Type your username or email above first'); await S.store.resetPassword(ident.value); toast('Password reset email sent — check your inbox.', 'ok'); } catch (ex) { err.textContent = friendly(ex); } } }, 'Forgot password?') : null);
   document.body.replaceChildren(h('div.login', h('div.box', h('div', { style: { display: 'flex', justifyContent: 'center' } }, wordmark('.lg')), form,
     h('div.small', { style: { textAlign: 'center' } }, h('a.muted', { href: 'privacy.html' }, 'Privacy policy')))));
-  email.focus();
+  ident.focus();
+}
+
+/** First sign-in with a temporary password: nothing else is reachable until a new password is set. */
+function renderForceChange() {
+  const err = h('div.err');
+  const p1 = inp('', { type: 'password', autocomplete: 'new-password' }), p2 = inp('', { type: 'password', autocomplete: 'new-password' });
+  const btn = h('button.btn.primary', { type: 'submit' }, 'Save my password');
+  const form = h('form.panel', {
+    onsubmit: async (e) => {
+      e.preventDefault(); err.textContent = '';
+      if (p1.value.length < 8) { err.textContent = 'Use at least 8 characters.'; return; }
+      if (p1.value !== p2.value) { err.textContent = 'The two passwords don\'t match.'; return; }
+      btn.disabled = true;
+      try { await S.store.changePassword(p1.value); S.user.mustChangePassword = false; toast('Password saved — welcome!', 'ok'); route(); }
+      catch (ex) { err.textContent = friendly(ex); btn.disabled = false; }
+    },
+  },
+  h('h2', 'Choose your password'),
+  h('p', { style: { margin: 0 } }, `Welcome${S.user.name ? ', ' + S.user.name.split(' ')[0] : ''}. You signed in with a temporary password, so please choose your own before carrying on.`),
+  field('New password', p1, 'At least 8 characters'), field('Repeat new password', p2), err, btn,
+  h('button.btn.ghost.sm', { type: 'button', onclick: async () => { await S.store.signOut(); location.hash = ''; } }, 'Sign out'));
+  document.body.replaceChildren(h('div.login', h('div.box', h('div', { style: { display: 'flex', justifyContent: 'center' } }, wordmark('.lg')), form)));
+  p1.focus();
+}
+
+const cleanUsername = (s) => { const u = String(s || '').trim().toLowerCase(); return /^[a-z0-9][a-z0-9._-]{2,29}$/.test(u) ? u : ''; };
+const suggestUsername = (name) => String(name || '').trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '').slice(0, 30);
+function tempPassword() {
+  const words = ['Camera', 'Vision', 'Tally', 'Replay', 'Gallery', 'Studio', 'Signal', 'Switch', 'Fader', 'Preview', 'Program', 'Audio', 'Lens', 'Cable', 'Stage'];
+  const r = crypto.getRandomValues(new Uint32Array(3));
+  return `${words[r[0] % words.length]}-${1000 + (r[1] % 9000)}-${words[r[2] % words.length]}`;
+}
+function loginEmail({ user, username, password, by }) {
+  const site = location.origin + location.pathname.replace(/index\.html$/, '');
+  const first = (user.name || '').split(' ')[0] || 'there';
+  const subject = `Your ${S.settings.company || 'AB LIVE'} Timesheets login`;
+  const body = `Hi ${first},\n\nYou've been set up on ${S.settings.company || 'AB LIVE'} Timesheets, where you'll find your jobs, hours, overtime and invoices.\n\nWebsite: ${site}\nUsername: ${username || user.email}\nTemporary password: ${password}\n\nWhen you sign in for the first time you'll be asked to choose your own password.\n\nThanks,\n${by || ''}`;
+  return { subject, body, to: user.email };
+}
+async function showLoginDetails({ user, username, password }) {
+  const m = loginEmail({ user, username, password, by: S.user.name });
+  const gmail = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(m.to)}&su=${encodeURIComponent(m.subject)}&body=${encodeURIComponent(m.body)}`;
+  const mailto = `mailto:${encodeURIComponent(m.to)}?subject=${encodeURIComponent(m.subject)}&body=${encodeURIComponent(m.body)}`;
+  await modal('Send their login details', [
+    h('p', { style: { margin: 0 } }, `${user.name}'s account is ready. Send them this email so they can sign in. They'll be asked to choose their own password the first time.`),
+    h('div.panel', { style: { padding: '12px 14px' } },
+      h('div.small.muted', `To: ${m.to}`), h('div.small.muted', `Subject: ${m.subject}`),
+      h('pre', { style: { whiteSpace: 'pre-wrap', margin: '10px 0 0', font: '13.5px/1.5 var(--body)', color: 'var(--text)' } }, m.body)),
+    h('div.row',
+      h('a.btn.primary', { href: gmail, target: '_blank', rel: 'noopener' }, 'Open in Gmail'),
+      h('a.btn', { href: mailto }, 'Open in mail app'),
+      h('button.btn.ghost', { onclick: async () => { try { await navigator.clipboard.writeText(`${m.subject}\n\n${m.body}`); toast('Copied', 'ok'); } catch (e) { toast('Couldn\'t copy — select the text instead', 'err'); } } }, 'Copy text')),
+    h('p.hint', { style: { margin: 0 } }, 'The temporary password isn\'t stored anywhere, so send it now. If it gets lost, use "Send reset" on the Users page.'),
+  ], [{ label: 'Done', primary: true }], { wide: true });
 }
 
 // ───────────────────────────── shared calc helpers
@@ -901,22 +963,50 @@ function kv(pairs) { return h('table.t', { style: { fontSize: '14px' } }, h('tbo
 async function pageUsers(main) {
   const users = await S.store.listUsers();
   head(main, { eyebrow: 'Admin', title: 'Users', sub: 'Everyone who can sign in. Crew only ever see their own timesheets.', actions: [h('button.btn.primary', { onclick: newUser }, '+ New user')] });
-  main.append(h('div.panel', h('div.tbl-wrap', h('table.t', h('thead', h('tr', ['Name', 'Email', 'Role', 'Status', ''].map((x) => h('th', x)))),
+  main.append(h('div.panel', h('div.tbl-wrap', h('table.t', h('thead', h('tr', ['Name', 'Username', 'Email', 'Role', 'Status', ''].map((x) => h('th', x)))),
     h('tbody', users.map((u) => {
       const role = h('select.i', { style: { width: '110px' }, disabled: u.id === S.user.id, onchange: async () => { try { await S.store.updateUser(u.id, { role: role.value }); toast('Role updated', 'ok'); } catch (e) { fail(e); } } },
         ['crew', 'admin'].map((r) => h('option', { value: r, selected: r === u.role }, r[0].toUpperCase() + r.slice(1))));
-      return h('tr', h('td.strong', u.name || '—'), h('td.mono', u.email), h('td', role), h('td', u.active === false ? h('span.chip.dim', 'Disabled') : h('span.chip.good', 'Active')),
-        h('td', h('div.row', { style: { justifyContent: 'flex-end', gap: '6px' } },
-          h('button.btn.sm', { onclick: async () => { try { await S.store.resetPassword(u.email); toast(`Password reset email sent to ${u.email}`, 'ok'); } catch (e) { fail(e); } } }, 'Send reset'),
+      return h('tr', h('td.strong', u.name || '—'),
+        h('td', h('div.row', { style: { gap: '6px', flexWrap: 'nowrap' } }, u.username ? h('span.mono', u.username) : h('span.muted', '—'), h('button.btn.sm.ghost', { title: 'Change username', onclick: () => editUsername(u) }, '✎'))),
+        h('td.mono', u.email), h('td', role),
+        h('td', u.active === false ? h('span.chip.dim', 'Disabled') : u.mustChangePassword ? h('span.chip.warn', 'Not signed in yet') : h('span.chip.good', 'Active')),
+        h('td', h('div.row', { style: { justifyContent: 'flex-end', gap: '6px', flexWrap: 'nowrap' } },
+          h('button.btn.sm', { title: 'Email them a link to set a new password', onclick: async () => { try { await S.store.resetPassword(u.email); toast(`Password reset email sent to ${u.email}`, 'ok'); } catch (e) { fail(e); } } }, 'Send reset'),
           u.id !== S.user.id ? h('button.btn.sm' + (u.active === false ? '' : '.danger'), { onclick: async () => { try { await S.store.updateUser(u.id, { active: u.active === false }); route(); } catch (e) { fail(e); } } }, u.active === false ? 'Enable' : 'Disable') : null)));
     }))))),
-  h('p.hint', 'Disabling someone stops them signing in but keeps their timesheets. To delete a login completely, remove it in the Firebase console → Authentication.'));
+  h('p.hint', 'People sign in with their username or email. "Not signed in yet" means they haven\'t replaced their temporary password. Disabling someone stops them signing in but keeps their timesheets. To delete a login completely, remove it in the Firebase console → Authentication.'));
+
   async function newUser() {
-    const name = inp(''), email = inp('', { type: 'email' }), role = h('select.i', h('option', { value: 'crew' }, 'Crew'), h('option', { value: 'admin' }, 'Admin'));
-    const res = await modal('New user', [field('Name', name), field('Email', email), field('Role', role),
-      h('p.hint', S.store.mode === 'demo' ? 'Demo mode: the password is set to demo1234.' : 'They\'ll get an email with a link to choose their password.')],
-    [{ label: 'Cancel' }, { label: 'Create', primary: true, run: async () => { if (!name.value.trim() || !/.+@.+\..+/.test(email.value)) throw new Error('Enter a name and a valid email'); return S.store.createUser({ name: name.value.trim(), email: email.value.trim(), role: role.value }); } }]);
-    if (res) { toast(res.note || 'User created', 'ok'); route(); }
+    const name = inp(''), email = inp('', { type: 'email' }), uname = inp('', { autocapitalize: 'none', spellcheck: 'false' });
+    const pw = inp(tempPassword(), { style: { fontFamily: 'var(--mono)' } });
+    const role = h('select.i', h('option', { value: 'crew' }, 'Crew'), h('option', { value: 'admin' }, 'Admin'));
+    name.addEventListener('input', () => { if (!uname.dataset.touched) uname.value = suggestUsername(name.value); });
+    uname.addEventListener('input', () => { uname.dataset.touched = '1'; });
+    const res = await modal('New user', [
+      h('div.grid2', field('Name', name), field('Email', email, 'Their login details are emailed here')),
+      h('div.grid2', field('Username', uname, 'Letters, numbers, dots, dashes — 3 to 30 characters'), field('Role', role)),
+      field('Temporary password', h('div.row', { style: { flexWrap: 'nowrap' } }, pw, h('button.btn.sm', { type: 'button', onclick: () => { pw.value = tempPassword(); } }, 'Generate')), 'They\'ll be made to change it the first time they sign in'),
+    ], [{ label: 'Cancel' }, { label: 'Create user', primary: true, run: async () => {
+      if (!name.value.trim()) throw new Error('Enter their name');
+      if (!/.+@.+\..+/.test(email.value)) throw new Error('Enter a valid email');
+      const u = cleanUsername(uname.value); if (!u) throw new Error('Choose a username: letters, numbers, dots, dashes or underscores, 3–30 characters');
+      if (pw.value.length < 8) throw new Error('Make the temporary password at least 8 characters');
+      if (await S.store.usernameTaken(u)) throw new Error(`The username "${u}" is already taken`);
+      const r = await S.store.createUser({ name: name.value.trim(), email: email.value.trim(), role: role.value, username: u, password: pw.value });
+      return { ...r, user: { name: name.value.trim(), email: email.value.trim() }, username: u, password: pw.value };
+    } }], { wide: true });
+    if (res) { await showLoginDetails(res); route(); }
+  }
+  async function editUsername(u) {
+    const uname = inp(u.username || suggestUsername(u.name), { autocapitalize: 'none', spellcheck: 'false' });
+    const ok = await modal(`Username for ${u.name}`, [field('Username', uname, 'Letters, numbers, dots, dashes or underscores, 3–30 characters. Leave empty to remove.')],
+      [{ label: 'Cancel' }, { label: 'Save', primary: true, run: async () => {
+        const v = uname.value.trim() ? cleanUsername(uname.value) : '';
+        if (uname.value.trim() && !v) throw new Error('That username isn\'t allowed — use letters, numbers, dots, dashes or underscores (3–30)');
+        await S.store.setUsername(u.id, v, u.email); return true;
+      } }]);
+    if (ok) { toast('Username saved', 'ok'); route(); }
   }
 }
 
@@ -971,7 +1061,8 @@ async function pageProfile(main) {
   const pw1 = inp('', { type: 'password', autocomplete: 'new-password' }), pw2 = inp('', { type: 'password', autocomplete: 'new-password' });
   head(main, { eyebrow: me.email, title: 'My profile & invoicing', sub: 'These details fill the FROM side and the payment box of your invoices. Only you and admins can see them.', actions: [h('button.btn.primary', { onclick: save }, 'Save')] });
   main.append(
-    h('div.panel', h('div.panel-h', h('h3', 'You')), h('div.grid2', field('Display name', f.name), field('Name on invoices', f.legal))),
+    h('div.panel', h('div.panel-h', h('h3', 'You')), h('div.grid2', field('Display name', f.name), field('Name on invoices', f.legal)),
+      h('div.grid2', { style: { marginTop: '14px' } }, field('Username', inp(me.username || '—', { readonly: true }), 'Ask an admin to change it'), field('Email', inp(me.email, { readonly: true })))),
     h('div.panel', h('div.panel-h', h('h3', 'Invoice FROM')), h('div.grid2', field('Address', f.lines), h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } }, field('Phone', f.phone), field('Email (optional)', f.email))),
       logoPanel()),
     h('div.panel', h('div.panel-h', h('h3', 'Numbering & terms')), h('div.grid3', field('Invoice prefix', f.prefix), field('Next invoice number', f.next), field('Payment terms (days)', f.terms)),

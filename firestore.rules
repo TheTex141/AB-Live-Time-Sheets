@@ -34,8 +34,19 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/meta/setup).data.adminUid == request.auth.uid
             && request.resource.data.role == 'admin' && request.resource.data.active == true);
       allow update: if isAdmin()
-        || (isActive() && uid == request.auth.uid && !changed().hasAny(['role', 'active', 'email']));
+        || (isActive() && uid == request.auth.uid && !changed().hasAny(['role', 'active', 'email', 'username']));
       allow delete: if isAdmin();
+    }
+
+    // username → email lookup for signing in with a username (single lookups only, no listing)
+    match /usernames/{name} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isAdmin()
+        || (signedIn() && request.resource.data.uid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/meta/setup).data.adminUid == request.auth.uid);
+      allow delete: if isAdmin();
+      allow update: if false;
     }
 
     match /clients/{id} {
