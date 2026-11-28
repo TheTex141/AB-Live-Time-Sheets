@@ -33,7 +33,7 @@ Sign in as `admin@demo.local` or `crew@demo.local`, password `demo1234`.
 ### 1. Put it on GitHub Pages
 1. The code lives in `TheTex141/AB-Live-Time-Sheets`.
 2. In the repo, open **Settings → Pages**. Set Source to **Deploy from a branch**, Branch to `main`, and folder to `/ (root)`.
-3. Your site will be at `https://thetex141.github.io/AB-Live-Time-Sheets/`.
+3. The site is at **https://timesheets.ablive.tech**, set up as a custom domain with a GoDaddy CNAME record `timesheets` → `thetex141.github.io`. The old `thetex141.github.io/AB-Live-Time-Sheets/` link redirects there.
 
 > GitHub Pages on a **private** repo needs a paid GitHub plan. A public repo is fine: no data or bank details live in the repo, only the code. Your data stays in Firebase behind the security rules.
 
