@@ -352,24 +352,31 @@ async function editJob(job) {
 async function pageJob(main, jobId) {
   const [job, as, users] = await Promise.all([S.store.getJob(jobId), S.store.listAssignments({ jobId }), S.store.listUsers()]);
   if (!job) { main.replaceChildren(h('div.empty.big', 'Job not found.')); return; }
-  const rows = as.map((a) => ({ a, t: totals(a), u: users.find((u) => u.id === a.userId) })).sort((x, y) => (x.u?.name || '').localeCompare(y.u?.name || ''));
+  const allRows = as.map((a) => ({ a, t: totals(a), u: users.find((u) => u.id === a.userId) })).sort((x, y) => (x.u?.name || '').localeCompare(y.u?.name || ''));
+  let view = 'all'; try { view = localStorage.getItem('ab.jobView') === 'mine' ? 'mine' : 'all'; } catch (e) { /* ignore */ }
+  const rows = view === 'mine' ? allRows.filter((r) => r.a.userId === S.user.id) : allRows;
   const s = (k) => rows.reduce((acc, r) => acc + r.t[k], 0);
   const cur = job.currency;
+  const setView = (v) => { try { localStorage.setItem('ab.jobView', v); } catch (e) { /* ignore */ } route(); };
+  const toggle = h('div.seg', { role: 'group', 'aria-label': 'Show' },
+    h('button' + (view === 'mine' ? '.on' : ''), { type: 'button', 'aria-pressed': String(view === 'mine'), onclick: () => view !== 'mine' && setView('mine') }, 'Just me'),
+    h('button' + (view === 'all' ? '.on' : ''), { type: 'button', 'aria-pressed': String(view === 'all'), onclick: () => view !== 'all' && setView('all') }, `All crew (${allRows.length})`));
   head(main, {
     crumbs: [['Jobs', '#/'], [job.name]], eyebrow: [job.billTo?.name, job.location].filter(Boolean).join(' · ') || 'Job',
     title: job.name, sub: h('span.row', statusChip(job.status), h('span.mono', `${job.start ? fmtDate(job.start, 'short') : '—'} → ${job.end ? fmtDate(job.end, 'short') : '—'}`), job.projectCode ? h('span.mono.muted', job.projectCode) : null),
     actions: [h('button.btn', { onclick: () => editJob(job) }, 'Edit job'), h('button.btn', { disabled: !as.length, title: as.length ? '' : 'Add crew first', onclick: async () => { if (await importTimes({ job, targets: rows.map(({ a, u }) => ({ a, user: u || { id: a.userId, name: a.userName } })) })) route(); } }, 'Import times'), h('button.btn.primary', { onclick: () => addCrew(job, as, users) }, '+ Add crew'),
       h('button.btn.ghost.danger', { onclick: async () => { if (await confirmBox(`Delete "${job.name}" and all ${as.length} timesheets on it? This can't be undone.`, 'Delete', true)) { await S.store.deleteJob(job.id); toast('Job deleted'); go('#/'); } } }, 'Delete')],
   });
+  main.append(h('div.row.viewbar', h('span.k', 'Showing'), toggle));
   main.append(h('div.tiles', tile('Crew', rows.length), tile('Hours logged', fmtHours(s('minutes'))), tile('Day rates', money(s('base'), cur)), tile('Overtime', money(s('ot'), cur)),
     tile('Total', money(s('grand'), cur), null, 'hi'), tile('Invoiced', money(s('invoiced'), cur)), tile('Paid', money(s('paid'), cur), null, 'good'), tile('Unpaid', money(s('remaining'), cur), null, 'warn')));
-  main.append(h('div.panel', h('div.panel-h', h('h3', 'Crew timesheets')),
+  main.append(h('div.panel', h('div.panel-h', h('h3', view === 'mine' ? 'My timesheet' : 'Crew timesheets')),
     rows.length ? h('div.tbl-wrap', h('table.t', h('thead', h('tr', ['Crew', 'Role', 'Day rate', 'Days', 'Hours', 'Day rates', 'OT', 'Total', 'Invoiced', 'Paid', 'Unpaid'].map((x, i) => h('th' + (i > 1 ? '.num' : ''), x)))),
       h('tbody', rows.map(({ a, t, u }) => h('tr',
         h('td', h('a.rowlink', { href: `#/a/${encodeURIComponent(a.id)}` }, u?.name || a.userName || 'Unknown'), a.crewCanEdit ? h('span.chip.dim', { style: { marginLeft: '8px' } }, 'Self-logs') : null),
         h('td', a.role || ''), h('td.num', money(a.dayRate, cur)), h('td.num', t.daysWorked), h('td.num', fmtHours(t.minutes)), h('td.num', money(t.base, cur)), h('td.num', money(t.ot, cur)),
         h('td.num.strong', money(t.grand, cur)), h('td.num', money(t.invoiced, cur)), h('td.num.good-t', money(t.paid, cur)), h('td.num' + (t.remaining > 0 ? '.warn-t' : ''), money(t.remaining, cur)))))))
-      : h('div.empty', 'Nobody on this job yet — use "+ Add crew".')));
+      : h('div.empty', view === 'mine' && allRows.length ? "You're not on this job's crew. Switch to \"All crew\" to see everyone, or use \"+ Add crew\" to add yourself." : 'Nobody on this job yet — use "+ Add crew".')));
 }
 
 async function addCrew(job, existing, users) {

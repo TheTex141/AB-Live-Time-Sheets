@@ -139,6 +139,12 @@ table.t a.rowlink:hover { color: #fff; text-decoration: underline; text-decorati
 .empty.big { padding: 60px 20px; font-size: 16px; }
 
 /* tabs */
+.viewbar { gap: 10px; margin: 0 0 14px; }
+.viewbar .k { font: 600 11px var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--muted); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; padding: 3px; background: rgba(255,255,255,.02); }
+.seg button { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 7px 14px; border-radius: 7px; font: 700 13px var(--display); letter-spacing: .1em; text-transform: uppercase; }
+.seg button:hover { color: var(--text); }
+.seg button.on { background: var(--accent); color: #fff; }
 .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 16px; overflow-x: auto; }
 .tabs button { padding: 10px 14px; border: 0; background: none; cursor: pointer; color: var(--muted); font: 700 14px var(--display); letter-spacing: .1em; text-transform: uppercase; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; }
 .tabs button:hover { color: var(--text); }
