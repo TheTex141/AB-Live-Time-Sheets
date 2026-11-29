@@ -1010,10 +1010,11 @@ async function pageUsers(main) {
         h('td', u.active === false ? h('span.chip.dim', 'Disabled') : u.mustChangePassword ? h('span.chip.warn', 'Not signed in yet') : h('span.chip.good', 'Active')),
         h('td', h('div.row', { style: { justifyContent: 'flex-end', gap: '6px', flexWrap: 'nowrap' } },
           u.id !== S.user.id ? h('button.btn.sm', { title: 'Set a new temporary password and email it to them', onclick: () => resetLogin(u) }, 'Reset login') : null,
-          u.id !== S.user.id ? h('button.btn.sm' + (u.active === false ? '' : '.danger'), { onclick: async () => { try { await S.store.updateUser(u.id, { active: u.active === false }); route(); } catch (e) { fail(e); } } }, u.active === false ? 'Enable' : 'Disable') : null)));
+          u.id !== S.user.id ? h('button.btn.sm' + (u.active === false ? '' : '.danger'), { onclick: async () => { try { await S.store.updateUser(u.id, { active: u.active === false }); route(); } catch (e) { fail(e); } } }, u.active === false ? 'Enable' : 'Disable') : null,
+          u.id !== S.user.id ? h('button.btn.sm.ghost.danger', { title: 'Delete this person and their login for good', onclick: () => deleteUserFlow(u) }, 'Delete') : null)));
     }))))),
   h('p.hint', 'Crew work on the jobs you give them. Individuals run their own jobs, timesheets and invoices, which are private to them: they don\'t appear on your Jobs page and you can\'t open them. Switching someone between Crew and Individual doesn\'t move their existing timesheets.'),
-  h('p.hint', 'People sign in with their username or email. "Not signed in yet" means they haven\'t replaced their temporary password. Disabling someone stops them signing in but keeps their timesheets. To delete a login completely, remove it in the Firebase console → Authentication.'));
+  h('p.hint', 'People sign in with their username or email. "Not signed in yet" means they haven\'t replaced their temporary password. Disable stops someone signing in but keeps everything, and can be undone. Delete removes their login for good.'));
 
   async function newUser() {
     const name = inp(''), email = inp('', { type: 'email' }), uname = inp('', { autocapitalize: 'none', spellcheck: 'false' });
@@ -1056,6 +1057,26 @@ async function pageUsers(main) {
       return { user: u, username: u.username, password: pw.value, reset: true };
     } }], { wide: true });
     if (res) { await showLoginDetails(res); route(); }
+  }
+  async function deleteUserFlow(u) {
+    if (u.role === 'admin') { toast(`${u.name} is an admin. Change their role to Crew first, then delete them.`, 'err'); return; }
+    if (S.store.mode !== 'demo' && !CONFIG.adminApi) { toast('Deleting users needs the admin helper — see worker/README.md.', 'err'); return; }
+    let shared = [];
+    try { shared = await S.store.listAssignments({ userId: u.id }); } catch (e) { /* ignore */ }
+    const n = shared.length;
+    const alsoTs = h('input', { type: 'checkbox' });
+    const confirmName = inp('', { placeholder: u.name, autocomplete: 'off' });
+    const res = await modal(`Delete ${u.name}?`, [
+      h('p', { style: { margin: 0 } }, `This permanently deletes ${u.name}'s login${u.username ? ` (username ${u.username})` : ''} and profile, including their invoice details. They won't be able to sign in again, and this can't be undone. If you might want them back, use Disable instead.`),
+      u.role === 'solo' ? h('p.muted', { style: { margin: 0 } }, 'They\'re an Individual, so their private jobs, timesheets and clients are deleted too.') : null,
+      n ? h('label.check', alsoTs, `Also delete their ${n} timesheet${n === 1 ? '' : 's'} on shared jobs, with the invoices and payments recorded on ${n === 1 ? 'it' : 'them'}`) : null,
+      n ? h('p.hint', { style: { margin: 0 } }, 'Leave this unticked to keep their timesheets on your jobs (under their name) for your records.') : null,
+      field(`Type their name to confirm`, confirmName),
+    ], [{ label: 'Cancel' }, { label: 'Delete for good', primary: true, danger: true, run: async () => {
+      if (confirmName.value.trim().toLowerCase() !== String(u.name || '').trim().toLowerCase()) throw new Error(`Type "${u.name}" to confirm`);
+      return S.store.deleteUser(u.id, { deleteTimesheets: alsoTs.checked }, CONFIG.adminApi);
+    } }], { wide: true });
+    if (res) { toast(`${u.name} deleted${res.timesheets ? ` with ${res.timesheets} timesheet${res.timesheets === 1 ? '' : 's'}` : ''}`, 'ok'); route(); }
   }
   async function editUsername(u) {
     const uname = inp(u.username || suggestUsername(u.name), { autocapitalize: 'none', spellcheck: 'false' });

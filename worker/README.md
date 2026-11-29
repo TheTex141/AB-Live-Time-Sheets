@@ -1,6 +1,8 @@
 # Admin helper: Cloudflare Worker
 
-This lets an admin press **Users → Reset login** to set a new temporary password for someone and email it to them. The person then has to choose their own password the next time they sign in.
+This lets an admin press **Users → Reset login** to set a new temporary password for someone and email it to them (they then have to choose their own password the next time they sign in), and **Users → Delete** to remove someone completely.
+
+**Updating it:** when `admin-worker.js` changes, open the Worker in Cloudflare → **Edit code**, replace everything with the new file, and press **Deploy**. The settings and secret stay as they are.
 
 A website can't change another person's password itself, so this small Worker does it. It holds a Google service account key that is limited to two things: managing sign-in accounts and editing the database. Before doing anything, it checks that the request comes from a signed-in **admin** of the timesheet site. It runs on Cloudflare's free plan.
 

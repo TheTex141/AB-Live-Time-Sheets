@@ -105,7 +105,17 @@ export function createLocalStore() {
       }
       Object.assign(u, clone(patch)); touch();
     },
-    async deleteUser(id) { requireAdmin(); delete db.users[id]; touch(); },
+    async deleteUser(id, { deleteTimesheets = false } = {}) {
+      requireAdmin();
+      const u = db.users[id]; if (!u) throw new Error('No such user');
+      if (id === me().id) throw new Error('You can\'t delete your own account');
+      if (u.role === 'admin') throw new Error('Change this person\'s role from Admin first, then delete them');
+      let timesheets = 0;
+      if (deleteTimesheets) for (const k of Object.keys(db.assignments)) if (db.assignments[k].userId === id) { delete db.assignments[k]; timesheets++; }
+      if (db.solo) delete db.solo[id];
+      delete db.users[id]; touch();
+      return { ok: true, timesheets };
+    },
 
     async listClients() { requireFull(); return Object.values(B().clients).map(clone).sort((a, b) => a.name.localeCompare(b.name)); },
     async saveClient(c) { requireFull(); const id = c.id || 'cl-' + uid(); B().clients[id] = { ...clone(c), id }; touch(); return id; },

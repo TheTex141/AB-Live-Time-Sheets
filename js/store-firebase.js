@@ -129,7 +129,18 @@ export async function createFirebaseStore(config) {
       }
     },
     async updateUser(id, patch) { await fs.updateDoc(d('users', id), clean(patch)); if (current && id === current.id) Object.assign(current, patch); },
-    async deleteUser(id) { await fs.deleteDoc(d('users', id)); },
+    /** Admin: delete someone completely via the admin Worker (login, profile, username, private data, optionally shared timesheets). */
+    async deleteUser(uid, { deleteTimesheets = false } = {}, apiBase) {
+      if (!apiBase) throw new Error('Deleting users needs the admin helper (adminApi in js/config.js).');
+      const idToken = await auth.currentUser.getIdToken(true);
+      let r;
+      try { r = await fetch(apiBase.replace(/\/+$/, '') + '/delete-user', { method: 'POST', headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ uid, deleteTimesheets }) }); }
+      catch (e) { throw new Error('Couldn\'t reach the admin helper — check your connection and try again.'); }
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 404 && j.error === 'Not found') throw new Error('The admin helper needs updating before it can delete users — see worker/README.md.');
+      if (!r.ok) throw new Error(j.error || `Delete failed (${r.status})`);
+      return j;
+    },
 
     async listClients() { const q = await fs.getDocs(C('clients')); return q.docs.map((x) => ({ id: x.id, ...x.data() })).sort((a, b) => a.name.localeCompare(b.name)); },
     async saveClient(c) { const ref = c.id ? D('clients', c.id) : fs.doc(C('clients')); await fs.setDoc(ref, clean({ ...c, id: ref.id })); return ref.id; },

@@ -1,8 +1,10 @@
 /**
  * AB LIVE Timesheets — admin helper (Cloudflare Worker)
  *
- * One job: let an *admin* of the timesheet site set a new temporary password for another user,
- * and flag that user to choose their own password on next sign-in.
+ * Lets an *admin* of the timesheet site:
+ *   - set a new temporary password for another user, and flag them to choose their own at next sign-in
+ *   - delete another user completely (their login, profile, username, private Individual data and,
+ *     if asked, their timesheets on shared jobs)
  *
  * Settings (Cloudflare → Worker → Settings → Variables and Secrets):
  *   PROJECT_ID       text    ab-live-timesheets
@@ -12,7 +14,9 @@
  *
  * Request:  POST /reset-password   Authorization: Bearer <Firebase ID token of the signed-in admin>
  *           { "uid": "<user id>", "password": "<new temporary password>" }
- * Response: { ok: true } or { error: "…" }
+ *           POST /delete-user      (same Authorization header)
+ *           { "uid": "<user id>", "deleteTimesheets": true|false }
+ * Response: { ok: true, … } or { error: "…" }
  */
 
 const enc = new TextEncoder();
@@ -68,19 +72,26 @@ async function g(fetchImpl, url, token, init = {}) {
   return { ok: r.ok, status: r.status, json: j };
 }
 
-export async function resetPassword({ idToken, uid, password, env, fetchImpl = fetch, now = Date.now() }) {
+const validUid = (uid) => typeof uid === 'string' && /^[A-Za-z0-9_-]{6,128}$/.test(uid);
+
+/** Checks the caller is a signed-in, active admin of the app; returns what the admin actions need. */
+async function adminContext({ idToken, env, fetchImpl, now, what }) {
   const projectId = env.PROJECT_ID;
   if (!projectId || !env.SERVICE_ACCOUNT) throw new HttpError(500, 'Worker is not configured (PROJECT_ID / SERVICE_ACCOUNT)');
-  if (typeof uid !== 'string' || !/^[A-Za-z0-9_-]{6,128}$/.test(uid)) throw new HttpError(400, 'Missing or invalid user id');
-  if (typeof password !== 'string' || password.length < 8 || password.length > 128) throw new HttpError(400, 'The temporary password must be 8–128 characters');
   const caller = await verifyIdToken(idToken, projectId, { fetchImpl, now });
   const sa = typeof env.SERVICE_ACCOUNT === 'string' ? JSON.parse(env.SERVICE_ACCOUNT) : env.SERVICE_ACCOUNT;
   const token = await serviceAccessToken(sa, { fetchImpl, now });
   const docs = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents`;
-  // the caller must be an active admin in the app's own user list
   const me = await g(fetchImpl, `${docs}/users/${encodeURIComponent(caller.sub)}`, token);
   const f = me.json.fields || {};
-  if (!me.ok || f.role?.stringValue !== 'admin' || f.active?.booleanValue !== true) throw new HttpError(403, 'Only admins can reset logins');
+  if (!me.ok || f.role?.stringValue !== 'admin' || f.active?.booleanValue !== true) throw new HttpError(403, `Only admins can ${what}`);
+  return { projectId, token, docs, callerUid: caller.sub };
+}
+
+export async function resetPassword({ idToken, uid, password, env, fetchImpl = fetch, now = Date.now() }) {
+  if (!validUid(uid)) throw new HttpError(400, 'Missing or invalid user id');
+  if (typeof password !== 'string' || password.length < 8 || password.length > 128) throw new HttpError(400, 'The temporary password must be 8–128 characters');
+  const { projectId, token, docs } = await adminContext({ idToken, env, fetchImpl, now, what: 'reset logins' });
   // the target must exist in the app
   const target = await g(fetchImpl, `${docs}/users/${encodeURIComponent(uid)}`, token);
   if (!target.ok) throw new HttpError(404, 'No such user');
@@ -93,6 +104,56 @@ export async function resetPassword({ idToken, uid, password, env, fetchImpl = f
   });
   if (!flag.ok) throw new HttpError(502, `Password set, but couldn't flag the account: ${flag.json.error?.message || flag.status}`);
   return { ok: true };
+}
+
+/** delete every document in a collection (by full collection URL), page by page; returns how many */
+async function deleteCollection(fetchImpl, token, colUrl) {
+  let n = 0, pageToken = '';
+  for (let guard = 0; guard < 50; guard++) {
+    const r = await g(fetchImpl, `${colUrl}?pageSize=300&mask.fieldPaths=__name__${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`, token);
+    if (!r.ok) { if (r.status === 404) return n; throw new HttpError(502, `Couldn't list ${colUrl.split('/documents/')[1]}: ${r.json.error?.message || r.status}`); }
+    for (const d of r.json.documents || []) {
+      const del = await g(fetchImpl, `https://firestore.googleapis.com/v1/${d.name}`, token, { method: 'DELETE' });
+      if (!del.ok && del.status !== 404) throw new HttpError(502, `Couldn't delete a document: ${del.json.error?.message || del.status}`);
+      n++;
+    }
+    pageToken = r.json.nextPageToken; if (!pageToken) return n;
+  }
+  return n;
+}
+
+export async function deleteUser({ idToken, uid, deleteTimesheets = false, env, fetchImpl = fetch, now = Date.now() }) {
+  if (!validUid(uid)) throw new HttpError(400, 'Missing or invalid user id');
+  const { projectId, token, docs, callerUid } = await adminContext({ idToken, env, fetchImpl, now, what: 'delete users' });
+  if (uid === callerUid) throw new HttpError(400, 'You can\'t delete your own account');
+  const target = await g(fetchImpl, `${docs}/users/${encodeURIComponent(uid)}`, token);
+  if (!target.ok && target.status !== 404) throw new HttpError(502, `Couldn't read that user: ${target.json.error?.message || target.status}`);
+  const tf = target.json.fields || {};
+  if (tf.role?.stringValue === 'admin') throw new HttpError(400, 'Change this person\'s role from Admin first, then delete them');
+  // 1. the login itself — if this fails nothing else is touched
+  const del = await g(fetchImpl, `https://identitytoolkit.googleapis.com/v1/projects/${projectId}/accounts:delete`, token, { method: 'POST', body: JSON.stringify({ localId: uid }) });
+  if (!del.ok && !/USER_NOT_FOUND/.test(del.json.error?.message || '')) throw new HttpError(502, `Couldn't delete the login: ${del.json.error?.message || del.status}`);
+  // 2. their private Individual space
+  let privateDocs = 0;
+  for (const c of ['assignments', 'jobs', 'clients']) privateDocs += await deleteCollection(fetchImpl, token, `${docs}/solo/${encodeURIComponent(uid)}/${c}`);
+  // 3. optionally, their timesheets on shared jobs
+  let timesheets = 0;
+  if (deleteTimesheets) {
+    const q = await g(fetchImpl, `${docs}:runQuery`, token, { method: 'POST', body: JSON.stringify({ structuredQuery: {
+      from: [{ collectionId: 'assignments' }], where: { fieldFilter: { field: { fieldPath: 'userId' }, op: 'EQUAL', value: { stringValue: uid } } } } }) });
+    if (!q.ok) throw new HttpError(502, `Login deleted, but couldn't find their timesheets: ${q.json.error?.message || q.status}`);
+    for (const row of Array.isArray(q.json) ? q.json : []) {
+      if (!row.document) continue;
+      const d = await g(fetchImpl, `https://firestore.googleapis.com/v1/${row.document.name}`, token, { method: 'DELETE' });
+      if (d.ok || d.status === 404) timesheets++;
+    }
+  }
+  // 4. username and profile
+  const username = tf.username?.stringValue;
+  if (username) await g(fetchImpl, `${docs}/usernames/${encodeURIComponent(username)}`, token, { method: 'DELETE' });
+  const prof = await g(fetchImpl, `${docs}/users/${encodeURIComponent(uid)}`, token, { method: 'DELETE' });
+  if (!prof.ok && prof.status !== 404) throw new HttpError(502, `Login deleted, but couldn't remove their profile: ${prof.json.error?.message || prof.status}`);
+  return { ok: true, privateDocs, timesheets };
 }
 
 function cors(origin, env) {
@@ -110,10 +171,11 @@ export default {
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/') return reply(200, { service: 'AB LIVE Timesheets admin helper', ok: true });
     if (!c.ok) return reply(403, { error: 'Origin not allowed' });
-    if (request.method !== 'POST' || url.pathname !== '/reset-password') return reply(404, { error: 'Not found' });
+    if (request.method !== 'POST' || !['/reset-password', '/delete-user'].includes(url.pathname)) return reply(404, { error: 'Not found' });
     try {
       const body = await request.json().catch(() => ({}));
       const idToken = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+      if (url.pathname === '/delete-user') return reply(200, await deleteUser({ idToken, uid: body.uid, deleteTimesheets: body.deleteTimesheets === true, env }));
       return reply(200, await resetPassword({ idToken, uid: body.uid, password: body.password, env }));
     } catch (e) {
       return reply(e.status || 500, { error: e.message || 'Something went wrong' });
