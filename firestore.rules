@@ -1,6 +1,6 @@
 rules_version = '2';
 // AB LIVE Timesheets — paste this into Firebase console → Firestore Database → Rules → Publish.
-// Admins see and edit everything. Crew see only their own assignments (and the jobs they're on),
+// Admins see and edit everything shared. Individuals ('solo') have a private space only they can open. Crew see only their own assignments (and the jobs they're on),
 // can edit their own profile/billing details, can record invoices they generate, and can edit
 // their own times only when the admin has ticked "Crew can log their own times" on that assignment.
 service cloud.firestore {
@@ -47,6 +47,12 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/meta/setup).data.adminUid == request.auth.uid);
       allow delete: if isAdmin();
       allow update: if false;
+    }
+
+    // Individuals: their own private jobs, timesheets and clients. Only that person can read or write
+    // them — admins included can't see them in the app.
+    match /solo/{uid}/{doc=**} {
+      allow read, write: if isActive() && request.auth.uid == uid && me().role == 'solo';
     }
 
     match /clients/{id} {

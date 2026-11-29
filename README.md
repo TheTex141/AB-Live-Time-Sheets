@@ -27,7 +27,7 @@ python3 -m http.server 8080      # or any static server
 # open http://localhost:8080
 ```
 
-Sign in as `admin@demo.local` or `crew@demo.local`, password `demo1234`.
+Sign in as `admin@demo.local`, `crew@demo.local` or `solo@demo.local` (an Individual), password `demo1234`.
 
 ## Go live: about 20 minutes, one time only
 
@@ -65,6 +65,8 @@ When someone clicks **Export to Google Sheets**, Google asks them once to allow 
 
 ### 4. Add your crew
 Go to **Users → + New user**. Enter their name and email, choose a **username** (one is suggested from their name) and a **temporary password** (or press Generate). After you create the user, a ready-written email opens in Gmail or your mail app with the website link, their username and temporary password, and you press Send. The temporary password isn't stored anywhere. People can sign in with their username or their email. The first time they sign in they must choose their own password, at least 8 characters, before they can do anything else; until then the Users page shows them as *Not signed in yet*. If someone loses their password, use **Reset login** to set a new temporary password and email it to them the same way. That needs the small admin helper described in `worker/README.md`; until it's set up, Reset login emails Firebase's own reset link instead. Next, open a job, click **+ Add crew**, and choose them. You can start their days from the job dates or copy the days and times from someone already on the job.
+
+**Account types.** *Crew* work on the jobs you give them and see only their own timesheets. *Admins* see and run every shared job. *Individuals* are solo freelancers: they create their own jobs, set their own day rate, fill in their own days, keep their own clients and make their own invoices and hours reports. Their jobs are stored in a private area of the database (`solo/{their id}/…`) that the security rules let only them open, so admins never see them on the Jobs page and can't read them in the app. Admins can still create, disable or reset the login of an Individual from the Users page. Changing someone between Crew and Individual doesn't move timesheets they already have. (Anyone with owner access to the Firebase project can still browse all data in the Firebase console.)
 
 Each person should fill in **My profile & invoicing** with their FROM address, phone, invoice prefix and next number, logo URL, and the payment details box. These details go on their invoices, and only that person and admins can read them.
 

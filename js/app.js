@@ -79,6 +79,11 @@ function wordmark(cls = '') {
 // ───────────────────────────── state & boot
 const S = { store: null, user: null, settings: {}, dirty: false };
 const isAdmin = () => S.user?.role === 'admin';
+/** an Individual: runs their own private jobs, nobody else sees them */
+const isSolo = () => S.user?.role === 'solo';
+/** can create and edit jobs (admins for the shared jobs, Individuals for their own) */
+const canManage = () => isAdmin() || isSolo();
+const ROLE_LABEL = { admin: 'Admin', crew: 'Crew', solo: 'Individual' };
 
 async function boot() {
   try {
@@ -116,13 +121,13 @@ async function route() {
   main.append(h('div.empty', 'Loading…'));
   try {
     const p = parts[0];
-    if (!p) await (isAdmin() ? pageDashboard(main) : pageMyJobs(main));
-    else if (p === 'jobs' && isAdmin()) await pageDashboard(main);
+    if (!p) await (canManage() ? pageDashboard(main) : pageMyJobs(main));
+    else if (p === 'jobs' && canManage()) await pageDashboard(main);
     else if (p === 'mine') await pageMyJobs(main);
-    else if (p === 'job' && parts[1] && isAdmin()) await pageJob(main, parts[1]);
+    else if (p === 'job' && parts[1] && canManage()) await pageJob(main, parts[1]);
     else if (p === 'a' && parts[1]) await pageAssignment(main, decodeURIComponent(parts[1]), parts[2]);
     else if (p === 'users' && isAdmin()) await pageUsers(main);
-    else if (p === 'clients' && isAdmin()) await pageClients(main);
+    else if (p === 'clients' && canManage()) await pageClients(main);
     else if (p === 'settings' && isAdmin()) await pageSettings(main);
     else if (p === 'profile') await pageProfile(main);
     else if (p === 'invoices') await pageInvoices(main);
@@ -136,12 +141,13 @@ function shell(active) {
   const link = (href, label, key) => h('a' + (active === key ? '.on' : ''), { href }, label);
   const nav = h('nav.nav',
     isAdmin() ? [link('#/', 'Jobs', ''), link('#/mine', 'My timesheets', 'mine'), link('#/invoices', 'Invoices', 'invoices'), h('div.sec', 'Admin'), link('#/users', 'Users', 'users'), link('#/clients', 'Clients', 'clients'), link('#/settings', 'Settings', 'settings')]
+      : isSolo() ? [link('#/', 'My jobs', ''), link('#/invoices', 'Invoices', 'invoices'), link('#/clients', 'Clients', 'clients')]
       : [link('#/', 'My jobs', ''), link('#/invoices', 'Invoices', 'invoices')],
     h('div.sec', 'Account'), link('#/profile', 'My profile & invoicing', 'profile'));
   const sh = h('div.shell',
     h('aside.side', h('a', { href: '#/' }, wordmark('.sm')), nav,
       h('div.me', h('div.n', S.user.name || S.user.email), h('div.muted', S.user.email),
-        h('div.row', { style: { marginTop: '8px' } }, h('span.chip' + (isAdmin() ? '.info' : ''), isAdmin() ? 'Admin' : 'Crew'), S.store.mode === 'demo' ? h('span.chip.warn', 'Demo') : null, h('span.spacer'),
+        h('div.row', { style: { marginTop: '8px' } }, h('span.chip' + (isAdmin() ? '.info' : isSolo() ? '.good' : ''), ROLE_LABEL[S.user.role] || 'Crew'), S.store.mode === 'demo' ? h('span.chip.warn', 'Demo') : null, h('span.spacer'),
           h('button.btn.sm.ghost', { onclick: async () => { if (S.dirty && !(await confirmBox('Discard unsaved changes and sign out?', 'Sign out', true))) return; S.dirty = false; await S.store.signOut(); location.hash = ''; } }, 'Sign out')))),
     h('div', h('div.topbar', h('button.btn.icon', { onclick: () => sh.classList.toggle('open'), 'aria-label': 'Menu' }, '☰'), wordmark('.sm')), h('main.main')));
   sh.querySelector('.side').addEventListener('click', (e) => { if (e.target.closest('a')) sh.classList.remove('open'); });
@@ -283,25 +289,27 @@ async function pageDashboard(main) {
   const [jobs, as] = await Promise.all([S.store.listJobs(), S.store.listAssignments({})]);
   const byJob = {}; as.forEach((a) => (byJob[a.jobId] = byJob[a.jobId] || []).push(a));
   const allT = as.map((a) => [a, totals(a), jobs.find((j) => j.id === a.jobId)]);
-  head(main, { eyebrow: 'Admin', title: 'Jobs', sub: 'Every job, its crew and where the money is.', actions: [h('button.btn.primary', { onclick: () => editJob() }, '+ New job')] });
+  const solo = isSolo();
+  head(main, solo ? { eyebrow: S.user.name, title: 'My jobs', sub: 'Your own jobs, timesheets and invoices. Private to you — nobody else can see them.', actions: [h('button.btn.primary', { onclick: () => editJob() }, '+ New job')] }
+    : { eyebrow: 'Admin', title: 'Jobs', sub: 'Every job, its crew and where the money is.', actions: [h('button.btn.primary', { onclick: () => editJob() }, '+ New job')] });
   main.append(h('div.tiles',
     tile('Jobs', jobs.length, `${jobs.filter((j) => j.status === 'live').length} live`),
-    tile('Crew bookings', as.length),
+    solo ? null : tile('Crew bookings', as.length),
     tile('Total value', sumByCur(allT.map(([, t, j]) => [j?.currency || 'EUR', t.grand]))),
     tile('Still to invoice', sumByCur(allT.map(([, t, j]) => [j?.currency || 'EUR', t.toInvoice])), null, 'warn'),
     tile('Unpaid', sumByCur(allT.map(([, t, j]) => [j?.currency || 'EUR', t.remaining])), null, 'hi')));
-  fillApprox(main, S.settings.homeCurrency || 'GBP', [allT.map(([, t, j]) => [j?.currency || 'EUR', t.grand]), allT.map(([, t, j]) => [j?.currency || 'EUR', t.toInvoice]), allT.map(([, t, j]) => [j?.currency || 'EUR', t.remaining])], 2);
-  if (!jobs.length) { main.append(h('div.panel', h('div.empty.big', 'No jobs yet. Create one, add crew, then fill in their days.'))); return; }
+  fillApprox(main, S.settings.homeCurrency || 'GBP', [allT.map(([, t, j]) => [j?.currency || 'EUR', t.grand]), allT.map(([, t, j]) => [j?.currency || 'EUR', t.toInvoice]), allT.map(([, t, j]) => [j?.currency || 'EUR', t.remaining])], solo ? 1 : 2);
+  if (!jobs.length) { main.append(h('div.panel', h('div.empty.big', solo ? 'No jobs yet. Create one, then fill in your days.' : 'No jobs yet. Create one, add crew, then fill in their days.'))); return; }
   const order = { live: 0, planning: 1, wrapped: 2, invoiced: 3, paid: 4 };
   jobs.sort((x, y) => (order[x.status] ?? 9) - (order[y.status] ?? 9) || String(y.start || '').localeCompare(String(x.start || '')));
   main.append(h('div.cards', jobs.map((j) => {
     const list = byJob[j.id] || []; const ts = list.map(totals);
     const s = (k) => ts.reduce((acc, t) => acc + t[k], 0);
-    return h('a.card', { href: `#/job/${j.id}` },
+    return h('a.card', { href: solo && list[0] ? `#/a/${encodeURIComponent(list[0].id)}` : `#/job/${j.id}` },
       h('div.row', statusChip(j.status), h('span.spacer'), h('span.mono.muted', j.currency || 'EUR')),
       h('div.t', { style: { marginTop: '10px' } }, j.name || 'Untitled job'),
       h('div.m', [j.billTo?.name, j.location, j.start && `${fmtDate(j.start, 'short')} → ${fmtDate(j.end, 'short')}`].filter(Boolean).join(' · ')),
-      h('div.stats', stat('Crew', list.length), stat('Value', money(s('grand'), j.currency)), stat('Unpaid', money(s('remaining'), j.currency))));
+      h('div.stats', solo ? stat('Hours', fmtHours(s('minutes'))) : stat('Crew', list.length), stat('Value', money(s('grand'), j.currency)), stat('Unpaid', money(s('remaining'), j.currency))));
   })));
 }
 /** after render: write converted totals under tiles starting at index `from` (doesn't block the page) */
@@ -324,13 +332,15 @@ async function editJob(job) {
     status: h('select.i', ['planning', 'live', 'wrapped', 'invoiced', 'paid'].map((s) => h('option', { value: s, selected: s === j.status }, s[0].toUpperCase() + s.slice(1)))),
     currency: h('select.i', curOpts(j.currency)), start: inp(j.start, { type: 'date' }), end: inp(j.end, { type: 'date' }),
     location: inp(j.location), projectCode: inp(j.projectCode), po: inp(j.po),
+    dayRate: inp(num(S.settings.defaultDayRate) || 450, { type: 'number', step: '0.01', min: '0' }),
     billName: inp(j.billTo?.name), billLines: h('textarea.i', { placeholder: 'Company reg. nr.\nStreet\nPostcode City\nCountry' }, j.billTo?.lines || ''),
   };
   const pick = h('select.i', { onchange: () => { const c = clients.find((x) => x.id === pick.value); if (c) { f.billName.value = c.name; f.billLines.value = c.lines || ''; } } },
     h('option', { value: '' }, clients.length ? 'Fill from saved client…' : 'No saved clients yet'), clients.map((c) => h('option', { value: c.id }, c.name)));
   const saveClient = h('label.check', h('input', { type: 'checkbox' }), 'Save to client list');
   const id = await modal(job ? 'Edit job' : 'New job', [
-    field('Job name', f.name), h('div.grid2', field('Default role', f.role), field('Status', f.status)),
+    field('Job name', f.name), h('div.grid2', field(isSolo() ? 'Your role' : 'Default role', f.role), field('Status', f.status)),
+    isSolo() && !job ? field('Your day rate', f.dayRate, 'In the job currency. Travel & dark days default to half') : null,
     h('div.grid3', field('Start', f.start), field('End', f.end), field('Currency', f.currency)),
     h('div.grid3', field('Location', f.location), field('Project code', f.projectCode, 'Shows on invoices'), field('PO number', f.po)),
     h('h3', { style: { marginTop: '6px' } }, 'Bill to'), pick, field('Client name', f.billName), field('Address & details', f.billLines),
@@ -342,16 +352,24 @@ async function editJob(job) {
       Object.assign(j, { name: f.name.value.trim(), role: f.role.value.trim(), status: f.status.value, currency: f.currency.value, start: f.start.value, end: f.end.value,
         location: f.location.value.trim(), projectCode: f.projectCode.value.trim(), po: f.po.value.trim(), billTo: { name: f.billName.value.trim(), lines: f.billLines.value.trim() } });
       if (saveClient.querySelector('input').checked && j.billTo.name) await S.store.saveClient({ name: j.billTo.name, lines: j.billTo.lines });
-      return S.store.saveJob(j);
+      const jid = await S.store.saveJob(j);
+      if (isSolo() && !job) return { aid: await newAssignment({ ...j, id: jid }, S.user, { role: j.role, rate: num(f.dayRate.value), crewCanEdit: true }) };
+      return jid;
     },
   }], { wide: true });
+  if (id?.aid) { toast('Job created', 'ok'); go(`#/a/${encodeURIComponent(id.aid)}`); return; }
   if (id) { toast('Job saved', 'ok'); if (job) route(); else go(`#/job/${id}`); }
 }
 
 // ───────────────────────────── admin: job page
 async function pageJob(main, jobId) {
-  const [job, as, users] = await Promise.all([S.store.getJob(jobId), S.store.listAssignments({ jobId }), S.store.listUsers()]);
+  const [job, as, users] = await Promise.all([S.store.getJob(jobId), S.store.listAssignments({ jobId }), isAdmin() ? S.store.listUsers() : [S.user]]);
   if (!job) { main.replaceChildren(h('div.empty.big', 'Job not found.')); return; }
+  if (isSolo()) { // Individuals work straight from their timesheet; make one if it's missing
+    const mine = as.find((a) => a.userId === S.user.id)
+      || { id: await newAssignment(job, S.user, { role: job.role, rate: num(S.settings.defaultDayRate) || 450, crewCanEdit: true }) };
+    location.replace(`#/a/${encodeURIComponent(mine.id)}`); return;
+  }
   const allRows = as.map((a) => ({ a, t: totals(a), u: users.find((u) => u.id === a.userId) })).sort((x, y) => (x.u?.name || '').localeCompare(y.u?.name || ''));
   let view = 'all'; try { view = localStorage.getItem('ab.jobView') === 'mine' ? 'mine' : 'all'; } catch (e) { /* ignore */ }
   const rows = view === 'mine' ? allRows.filter((r) => r.a.userId === S.user.id) : allRows;
@@ -379,6 +397,16 @@ async function pageJob(main, jobId) {
       : h('div.empty', view === 'mine' && allRows.length ? "You're not on this job's crew. Switch to \"All crew\" to see everyone, or use \"+ Add crew\" to add yourself." : 'Nobody on this job yet — use "+ Add crew".')));
 }
 
+/** create a timesheet for `u` on `job` (blank days across the job dates unless given); returns its id */
+async function newAssignment(job, u, { role = '', rate = 450, crewCanEdit = false, days } = {}) {
+  if (!days) { const ds = dateRange(job.start, job.end); days = ds.map((d, i) => ({ date: d, type: i === 0 || i === ds.length - 1 ? 'Travel' : 'Live', start: '', finish: '' })); }
+  const home = u.billing?.homeCurrency || S.settings.homeCurrency || 'GBP';
+  const a = { id: `${job.id}_${u.id}`, jobId: job.id, userId: u.id, userName: u.name, role, dayRate: rate, rates: defaultRates(rate),
+    rules: { ...defaultRules(), ...(S.settings.defaultRules || {}) }, fxLive: true, fxRate: (await tryLiveRate(job.currency || 'EUR', home))?.rate || num(S.settings.defaultFx) || 0.84, homeCurrency: home,
+    crewCanEdit, days, expenses: [], invoices: [], payments: [], otInvoiced: {}, discount: 0 };
+  await S.store.saveAssignment(a); return a.id;
+}
+
 async function addCrew(job, existing, users) {
   const taken = new Set(existing.map((a) => a.userId));
   const free = users.filter((u) => u.active !== false && !taken.has(u.id));
@@ -399,10 +427,7 @@ async function addCrew(job, existing, users) {
       let days;
       if (from.value) days = clone(existing.find((a) => a.id === from.value).days).map(({ date, type, start, finish, otOverride, notes }) => ({ date, type, start, finish, otOverride, notes }));
       else { const ds = dateRange(job.start, job.end); days = ds.map((d, i) => ({ date: d, type: i === 0 || i === ds.length - 1 ? 'Travel' : 'Live', start: '', finish: '' })); }
-      const a = { id: `${job.id}_${u.id}`, jobId: job.id, userId: u.id, userName: u.name, role: role.value.trim(), dayRate: r, rates: defaultRates(r),
-        rules: { ...defaultRules(), ...(S.settings.defaultRules || {}) }, fxLive: true, fxRate: (await tryLiveRate(job.currency || 'EUR', u.billing?.homeCurrency || S.settings.homeCurrency || 'GBP'))?.rate || num(S.settings.defaultFx) || 0.84, homeCurrency: u.billing?.homeCurrency || S.settings.homeCurrency || 'GBP',
-        crewCanEdit: selfLog.checked, days, expenses: [], invoices: [], payments: [], otInvoiced: {}, discount: 0 };
-      await S.store.saveAssignment(a); return a.id;
+      return newAssignment(job, u, { role: role.value.trim(), rate: r, crewCanEdit: selfLog.checked, days });
     },
   }]);
   if (ok) { toast('Crew added', 'ok'); route(); }
@@ -432,7 +457,8 @@ async function pageAssignment(main, id, tabArg) {
   if (!saved) { main.replaceChildren(h('div.empty.big', 'Timesheet not found.')); return; }
   const job = await S.store.getJob(saved.jobId);
   const owner = saved.userId === S.user.id ? S.user : await S.store.getUser(saved.userId).catch(() => null);
-  const admin = isAdmin();
+  const admin = canManage(); // admins on shared jobs, Individuals on their own
+  const solo = isSolo();
   const canDays = admin || saved.crewCanEdit;
   const A = clone(saved);
   A.days = A.days || []; A.expenses = A.expenses || []; A.invoices = A.invoices || []; A.payments = A.payments || []; A.otInvoiced = A.otInvoiced || {};
@@ -442,14 +468,16 @@ async function pageAssignment(main, id, tabArg) {
   const setDirty = (v = true) => { S.dirty = v; saveBar.style.display = v ? 'flex' : 'none'; };
 
   head(main, {
-    crumbs: admin ? [['Jobs', '#/'], [job.name, `#/job/${job.id}`], [owner?.name || A.userName]] : [['My jobs', '#/'], [job.name]],
+    crumbs: admin && !solo ? [['Jobs', '#/'], [job.name, `#/job/${job.id}`], [owner?.name || A.userName]] : [['My jobs', '#/'], [job.name]],
     eyebrow: [owner?.name || A.userName, A.role].filter(Boolean).join(' · '), title: job.name,
     sub: h('span.row', statusChip(job.status), h('span.mono', `${A.days.length} days · ${cur}${home() !== cur ? ' → ' + home() : ''}`), canDays && !admin ? h('span.chip.info', 'You can log your times') : null),
     actions: [
       h('button.btn', { onclick: exportSheet }, 'Export to Google Sheets'),
       h('button.btn', { onclick: hoursReport }, 'Hours report (PDF)'),
       h('button.btn.primary', { onclick: newInvoice }, 'Generate invoice'),
-    ],
+      solo ? h('button.btn', { onclick: () => editJob(job) }, 'Edit job') : null,
+      solo ? h('button.btn.ghost.danger', { onclick: async () => { if (await confirmBox(`Delete "${job.name}" with its timesheet and invoices? This can't be undone.`, 'Delete', true)) { S.dirty = false; await S.store.deleteJob(job.id); toast('Job deleted'); go('#/'); } } }, 'Delete job') : null,
+    ].filter(Boolean),
   });
   const tilesBox = h('div');
   const tabsBar = h('div.tabs');
@@ -590,7 +618,7 @@ async function pageAssignment(main, id, tabArg) {
         h('div.grid3', field('OT starts after (hrs)', n(rules, 'otThreshold')), field('Hourly base = day rate ÷', n(rules, 'otBaseHours'), 'e.g. 10 → €450 day = €45/hr'), field('Rounding', rounding),
           field('First tier (hrs)', n(rules, 'tier1Hours')), field('First tier ×', n(rules, 'tier1Mult')), field('After tier ×', n(rules, 'tier2Mult')))),
       currencyPanel(ro, homeSel),
-      admin ? h('div.panel', h('label.check', selfLog, `Let ${owner?.name || 'this person'} log their own start and finish times`)) : null].filter(Boolean));
+      admin && !solo ? h('div.panel', h('label.check', selfLog, `Let ${owner?.name || 'this person'} log their own start and finish times`)) : null].filter(Boolean));
   }
 
   function currencyPanel(ro, homeSel) {
@@ -821,7 +849,7 @@ async function pageInvoices(main) {
   const as = await S.store.listAssignments({});
   const users = admin ? await S.store.listUsers() : [S.user];
   const jobs = {};
-  if (admin) (await S.store.listJobs()).forEach((j) => { jobs[j.id] = j; });
+  if (canManage()) (await S.store.listJobs()).forEach((j) => { jobs[j.id] = j; });
   else for (const a of as) { try { jobs[a.jobId] = jobs[a.jobId] || await S.store.getJob(a.jobId); } catch (e) { /* hidden */ } }
   const today = todayIso();
   const all = as.flatMap((a) => (a.invoices || []).map((inv) => ({ a, inv, job: jobs[a.jobId] || { name: 'Unknown job' }, user: users.find((u) => u.id === a.userId) || { name: a.userName } })))
@@ -975,7 +1003,7 @@ async function pageUsers(main) {
   main.append(h('div.panel', h('div.tbl-wrap', h('table.t', h('thead', h('tr', ['Name', 'Username', 'Email', 'Role', 'Status', ''].map((x) => h('th', x)))),
     h('tbody', users.map((u) => {
       const role = h('select.i', { style: { width: '110px' }, disabled: u.id === S.user.id, onchange: async () => { try { await S.store.updateUser(u.id, { role: role.value }); toast('Role updated', 'ok'); } catch (e) { fail(e); } } },
-        ['crew', 'admin'].map((r) => h('option', { value: r, selected: r === u.role }, r[0].toUpperCase() + r.slice(1))));
+        ['crew', 'solo', 'admin'].map((r) => h('option', { value: r, selected: r === u.role }, ROLE_LABEL[r])));
       return h('tr', h('td.strong', u.name || '—'),
         h('td', h('div.row', { style: { gap: '6px', flexWrap: 'nowrap' } }, u.username ? h('span.mono', u.username) : h('span.muted', '—'), h('button.btn.sm.ghost', { title: 'Change username', onclick: () => editUsername(u) }, '✎'))),
         h('td.mono', u.email), h('td', role),
@@ -984,17 +1012,18 @@ async function pageUsers(main) {
           u.id !== S.user.id ? h('button.btn.sm', { title: 'Set a new temporary password and email it to them', onclick: () => resetLogin(u) }, 'Reset login') : null,
           u.id !== S.user.id ? h('button.btn.sm' + (u.active === false ? '' : '.danger'), { onclick: async () => { try { await S.store.updateUser(u.id, { active: u.active === false }); route(); } catch (e) { fail(e); } } }, u.active === false ? 'Enable' : 'Disable') : null)));
     }))))),
+  h('p.hint', 'Crew work on the jobs you give them. Individuals run their own jobs, timesheets and invoices, which are private to them: they don\'t appear on your Jobs page and you can\'t open them. Switching someone between Crew and Individual doesn\'t move their existing timesheets.'),
   h('p.hint', 'People sign in with their username or email. "Not signed in yet" means they haven\'t replaced their temporary password. Disabling someone stops them signing in but keeps their timesheets. To delete a login completely, remove it in the Firebase console → Authentication.'));
 
   async function newUser() {
     const name = inp(''), email = inp('', { type: 'email' }), uname = inp('', { autocapitalize: 'none', spellcheck: 'false' });
     const pw = inp(tempPassword(), { style: { fontFamily: 'var(--mono)' } });
-    const role = h('select.i', h('option', { value: 'crew' }, 'Crew'), h('option', { value: 'admin' }, 'Admin'));
+    const role = h('select.i', ['crew', 'solo', 'admin'].map((r) => h('option', { value: r }, ROLE_LABEL[r])));
     name.addEventListener('input', () => { if (!uname.dataset.touched) uname.value = suggestUsername(name.value); });
     uname.addEventListener('input', () => { uname.dataset.touched = '1'; });
     const res = await modal('New user', [
       h('div.grid2', field('Name', name), field('Email', email, 'Their login details are emailed here')),
-      h('div.grid2', field('Username', uname, 'Letters, numbers, dots, dashes — 3 to 30 characters'), field('Role', role)),
+      h('div.grid2', field('Username', uname, 'Letters, numbers, dots, dashes — 3 to 30 characters'), field('Role', role, 'Individual = runs their own private jobs')),
       field('Temporary password', h('div.row', { style: { flexWrap: 'nowrap' } }, pw, h('button.btn.sm', { type: 'button', onclick: () => { pw.value = tempPassword(); } }, 'Generate')), 'They\'ll be made to change it the first time they sign in'),
     ], [{ label: 'Cancel' }, { label: 'Create user', primary: true, run: async () => {
       if (!name.value.trim()) throw new Error('Enter their name');
@@ -1043,7 +1072,7 @@ async function pageUsers(main) {
 // ───────────────────────────── admin: clients
 async function pageClients(main) {
   const cl = await S.store.listClients();
-  head(main, { eyebrow: 'Admin', title: 'Clients', sub: 'Saved bill-to details, for filling in new jobs quickly.', actions: [h('button.btn.primary', { onclick: () => edit() }, '+ New client')] });
+  head(main, { eyebrow: isSolo() ? S.user.name : 'Admin', title: 'Clients', sub: isSolo() ? 'Your saved bill-to details, for filling in new jobs quickly. Private to you.' : 'Saved bill-to details, for filling in new jobs quickly.', actions: [h('button.btn.primary', { onclick: () => edit() }, '+ New client')] });
   main.append(h('div.panel', cl.length ? h('div.tbl-wrap', h('table.t', h('thead', h('tr', h('th', 'Client'), h('th', 'Details'), h('th'))),
     h('tbody', cl.map((c) => h('tr', h('td.strong', c.name), h('td.pre.small', c.lines || ''), h('td', h('div.row', { style: { justifyContent: 'flex-end', gap: '6px' } },
       h('button.btn.sm', { onclick: () => edit(c) }, 'Edit'), h('button.btn.sm.ghost.danger', { onclick: async () => { if (await confirmBox(`Delete ${c.name}?`, 'Delete', true)) { await S.store.deleteClient(c.id); route(); } } }, '✕')))))))) : h('div.empty', 'No saved clients.')));

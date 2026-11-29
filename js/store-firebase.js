@@ -14,6 +14,11 @@ export async function createFirebaseStore(config) {
   const col = (n) => fs.collection(db, n);
   const clean = (x) => JSON.parse(JSON.stringify(x)); // drop undefined
   let current = null; // profile of the signed-in user
+  // Individuals keep their own jobs, timesheets and clients under solo/{uid}/… — private to them (see firestore.rules).
+  const solo = () => current?.role === 'solo';
+  const full = () => current?.role === 'admin' || solo();
+  const C = (n) => (solo() ? fs.collection(db, 'solo', current.id, n) : col(n));
+  const D = (n, id) => (solo() ? d('solo', current.id, n, id) : d(n, id));
 
   const getProfile = async (uid) => {
     const s = await fs.getDoc(d('users', uid));
@@ -126,38 +131,38 @@ export async function createFirebaseStore(config) {
     async updateUser(id, patch) { await fs.updateDoc(d('users', id), clean(patch)); if (current && id === current.id) Object.assign(current, patch); },
     async deleteUser(id) { await fs.deleteDoc(d('users', id)); },
 
-    async listClients() { const q = await fs.getDocs(col('clients')); return q.docs.map((x) => ({ id: x.id, ...x.data() })).sort((a, b) => a.name.localeCompare(b.name)); },
-    async saveClient(c) { const ref = c.id ? d('clients', c.id) : fs.doc(col('clients')); await fs.setDoc(ref, clean({ ...c, id: ref.id })); return ref.id; },
-    async deleteClient(id) { await fs.deleteDoc(d('clients', id)); },
+    async listClients() { const q = await fs.getDocs(C('clients')); return q.docs.map((x) => ({ id: x.id, ...x.data() })).sort((a, b) => a.name.localeCompare(b.name)); },
+    async saveClient(c) { const ref = c.id ? D('clients', c.id) : fs.doc(C('clients')); await fs.setDoc(ref, clean({ ...c, id: ref.id })); return ref.id; },
+    async deleteClient(id) { await fs.deleteDoc(D('clients', id)); },
 
     async listJobs() {
-      if (current?.role === 'admin') { const q = await fs.getDocs(col('jobs')); return q.docs.map((x) => ({ id: x.id, ...x.data() })); }
+      if (full()) { const q = await fs.getDocs(C('jobs')); return q.docs.map((x) => ({ id: x.id, ...x.data() })); }
       const as = await this.listAssignments({});
       const ids = [...new Set(as.map((a) => a.jobId))];
       const out = [];
       for (const id of ids) { const j = await this.getJob(id); if (j) out.push(j); }
       return out;
     },
-    async getJob(id) { const s = await fs.getDoc(d('jobs', id)); return s.exists() ? { id: s.id, ...s.data() } : null; },
-    async saveJob(j) { const ref = j.id ? d('jobs', j.id) : fs.doc(col('jobs')); await fs.setDoc(ref, clean({ ...j, id: ref.id, createdAt: j.createdAt || Date.now() })); return ref.id; },
+    async getJob(id) { const s = await fs.getDoc(D('jobs', id)); return s.exists() ? { id: s.id, ...s.data() } : null; },
+    async saveJob(j) { const ref = j.id ? D('jobs', j.id) : fs.doc(C('jobs')); await fs.setDoc(ref, clean({ ...j, id: ref.id, createdAt: j.createdAt || Date.now() })); return ref.id; },
     async deleteJob(id) {
-      const q = await fs.getDocs(fs.query(col('assignments'), fs.where('jobId', '==', id)));
-      const b = fs.writeBatch(db); q.docs.forEach((x) => b.delete(x.ref)); b.delete(d('jobs', id)); await b.commit();
+      const q = await fs.getDocs(fs.query(C('assignments'), fs.where('jobId', '==', id)));
+      const b = fs.writeBatch(db); q.docs.forEach((x) => b.delete(x.ref)); b.delete(D('jobs', id)); await b.commit();
     },
 
     async listAssignments({ jobId, userId } = {}) {
       const cons = [];
-      if (current?.role !== 'admin') cons.push(fs.where('userId', '==', current?.id || '-'));
+      if (!full()) cons.push(fs.where('userId', '==', current?.id || '-'));
       else if (userId) cons.push(fs.where('userId', '==', userId));
       if (jobId) cons.push(fs.where('jobId', '==', jobId));
-      const q = await fs.getDocs(fs.query(col('assignments'), ...cons));
+      const q = await fs.getDocs(fs.query(C('assignments'), ...cons));
       return q.docs.map((x) => ({ id: x.id, ...x.data() }));
     },
-    async getAssignment(id) { const s = await fs.getDoc(d('assignments', id)); return s.exists() ? { id: s.id, ...s.data() } : null; },
+    async getAssignment(id) { const s = await fs.getDoc(D('assignments', id)); return s.exists() ? { id: s.id, ...s.data() } : null; },
     async saveAssignment(a) {
       const id = a.id || `${a.jobId}_${a.userId}`;
       const meta = { updatedAt: Date.now(), updatedBy: current?.id || '' };
-      if (current?.role === 'admin') { await fs.setDoc(d('assignments', id), clean({ ...a, id, ...meta })); return id; }
+      if (full()) { await fs.setDoc(D('assignments', id), clean({ ...a, id, ...meta })); return id; }
       // crew may only touch the fields the rules allow — send just those
       const prev = await this.getAssignment(id);
       const allowed = ['invoices', 'otInvoiced', ...(prev?.crewCanEdit ? ['days'] : [])];
@@ -166,6 +171,6 @@ export async function createFirebaseStore(config) {
       await fs.updateDoc(d('assignments', id), { ...patch, ...meta });
       return id;
     },
-    async deleteAssignment(id) { await fs.deleteDoc(d('assignments', id)); },
+    async deleteAssignment(id) { await fs.deleteDoc(D('assignments', id)); },
   };
 }
