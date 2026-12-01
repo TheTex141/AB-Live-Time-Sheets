@@ -73,7 +73,7 @@ export function hoursReportHtml({ a, job, user, company = 'AB LIVE', opts = {} }
   .band { display: flex; align-items: center; gap: 18px; padding: 18px 26px; color: #F2F2F2;
     background: radial-gradient(500px 220px at 85% -40%, rgba(46,98,180,.55), transparent 70%), #06080C; }
   .wm { display: flex; align-items: center; gap: 5px; font: 800 26px/1 'Barlow Condensed', 'Arial Narrow', sans-serif; letter-spacing: .02em; }
-  .wm .live { background: #E3141F; color: #fff; font-style: italic; font-size: 19px; padding: 3px 6px 2px; border-radius: 3px; }
+  .wm .live { background: #E3141F; color: #fff; font-style: italic; font-size: 19px; line-height: 1; letter-spacing: .03em; padding: .1em .49em .2em .33em; border-radius: 3px; }
   .plate { background: #fff; border-radius: 6px; padding: 6px 10px; display: flex; align-items: center; }
   .logo { display: block; max-height: 42px; max-width: 190px; object-fit: contain; }
   .band .title { margin-left: auto; text-align: right; }

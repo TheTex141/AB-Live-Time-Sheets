@@ -1,8 +1,8 @@
 /* AB LIVE Timesheets — service worker.
    Network first for the site's own files, so updates always arrive when online;
    falls back to the last copy when offline. Never touches Firebase, Google or other sites. */
-const CACHE = 'ablive-ts-v1';
-const SHELL = ['./', 'index.html', 'css/app.css', 'manifest.webmanifest', 'favicon.svg', 'icons/icon-192.png', 'icons/apple-touch-icon.png',
+const CACHE = 'ablive-ts-v2';
+const SHELL = ['./', 'index.html', 'css/app.css', 'manifest.webmanifest', 'favicon.png', 'icons/icon-192.png', 'icons/apple-touch-icon.png',
   'js/app.js', 'js/config.js', 'js/calc.js', 'js/store-local.js', 'js/store-firebase.js', 'js/sheets.js', 'js/invoice.js', 'js/fx.js', 'js/report.js', 'js/importer.js'];
 
 self.addEventListener('install', (e) => {
