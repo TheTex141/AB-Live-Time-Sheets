@@ -343,6 +343,61 @@ function fillApprox(main, home, lists, from) {
 const tile = (k, v, s, cls) => h('div.tile' + (cls ? '.' + cls : ''), h('div.k', k), h('div.v', v), s ? h('div.s', s) : null);
 const stat = (k, v) => h('div', h('div.k', k), h('div.v', v));
 
+// ───────────────────────────── ablive.tech: new jobs add their client to the website (owner only)
+const normName = (v) => String(v || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
+const websiteOwner = () => isAdmin() && !!CONFIG.website?.ownerName && normName(S.user?.name) === normName(CONFIG.website.ownerName) && (S.store.mode === 'demo' || !!CONFIG.adminApi);
+let siteWork = null;
+async function loadSiteWork() {
+  if (siteWork) return siteWork;
+  try { const r = await fetch(`${CONFIG.website.workUrl}?t=${Date.now()}`, { cache: 'no-store' }); siteWork = r.ok ? (await r.json()).clients || [] : []; } catch (e) { siteWork = []; }
+  return siteWork;
+}
+function siteMatch(name) {
+  const k = normName(name); if (!k || !siteWork) return null;
+  return siteWork.find((c) => [c.name, ...(c.grid || []), ...(c.aliases || [])].some((x) => normName(x) === k)) || null;
+}
+/** The "Website" section of the New job form. Follows Bill to / role / start date until you type in it. */
+function websiteBox(f) {
+  const on = h('input', { type: 'checkbox', checked: true });
+  const listId = 'site-clients';
+  const client = inp(f.billName.value, { list: listId, placeholder: 'e.g. Esports World Cup', autocomplete: 'off' });
+  const role = inp(f.role.value, { placeholder: 'Your role on this job' });
+  const yearOf = () => Number((f.start.value || '').slice(0, 4)) || new Date().getFullYear();
+  const year = inp(yearOf(), { type: 'number', min: '2000', max: '2100', step: '1' });
+  const list = h('datalist', { id: listId });
+  const hint = h('div.muted.small', { style: { marginTop: '4px' } });
+  const touched = { client: false, role: false, year: false };
+  const show = () => {
+    const name = client.value.trim(), y = Number(year.value), m = siteMatch(name);
+    body.style.display = on.checked ? '' : 'none';
+    if (!name) { hint.textContent = 'Type the client as it should appear on ablive.tech.'; return; }
+    if (!siteWork) { hint.textContent = 'Checking ablive.tech…'; return; }
+    hint.textContent = m
+      ? (m.years || []).map(Number).includes(y) && (!role.value.trim() || String(m.role || '').toLowerCase().includes(role.value.trim().toLowerCase()))
+        ? `Already on ablive.tech as ${m.name} for ${y}. Nothing will change.`
+        : `Already on ablive.tech as ${m.name}${(m.years || []).length ? ` (${m.years.join(', ')})` : ''}. ${y} and the role get added to that entry, no duplicate.`
+      : `New on ablive.tech: ${name} gets added to your clients for ${y}.`;
+  };
+  for (const [k, el] of Object.entries({ client, role, year })) el.addEventListener('input', () => { touched[k] = true; show(); });
+  f.billName.addEventListener('input', () => { if (!touched.client) { client.value = f.billName.value; show(); } });
+  f.role.addEventListener('input', () => { if (!touched.role) { role.value = f.role.value; show(); } });
+  f.start.addEventListener('input', () => { if (!touched.year) { year.value = yearOf(); show(); } });
+  on.addEventListener('change', show);
+  const body = h('div', { style: { marginTop: '8px' } }, h('div.grid3', field('Client on ablive.tech', client), field('Your role', role), field('Year', year)), hint, list);
+  const el = h('div', { style: { marginTop: '6px' } }, h('h3', 'Website'), h('label.check', on, 'Add to ablive.tech'), body);
+  loadSiteWork().then((w) => { list.replaceChildren(...[...new Set(w.flatMap((c) => [c.name, ...(c.aliases || [])]))].map((n) => h('option', { value: n }))); show(); });
+  show();
+  return { el, value: () => on.checked ? { client: client.value.trim().replace(/\s+/g, ' '), role: role.value.trim(), year: Number(year.value) || yearOf() } : null };
+}
+async function addToWebsite(job) {
+  if (S.store.mode === 'demo' || !S.store.websiteJob) { toast(`Demo mode: ${job.client} (${job.year}) would be added to ablive.tech`, 'ok'); return; }
+  try {
+    const r = await S.store.websiteJob(job, CONFIG.adminApi);
+    siteWork = null;
+    toast(r.action === 'added' ? `${r.name} added to ablive.tech` : r.action === 'merged' ? `ablive.tech: ${r.name} now shows ${r.years.join(', ')}` : `${r.name} was already on ablive.tech`, 'ok');
+  } catch (e) { toast(`Job saved, but ablive.tech wasn't updated: ${e.message}`, 'err'); }
+}
+
 async function editJob(job) {
   const j = clone(job) || { name: '', status: 'planning', currency: 'EUR', role: 'Broadcast Engineer', start: '', end: '', billTo: { name: '', lines: '' } };
   let clients = []; try { clients = await S.store.listClients(); } catch (e) { /* ignore */ }
@@ -354,9 +409,10 @@ async function editJob(job) {
     dayRate: inp(num(S.settings.defaultDayRate) || 450, { type: 'number', step: '0.01', min: '0' }),
     billName: inp(j.billTo?.name), billLines: h('textarea.i', { placeholder: 'Company reg. nr.\nStreet\nPostcode City\nCountry' }, j.billTo?.lines || ''),
   };
-  const pick = h('select.i', { onchange: () => { const c = clients.find((x) => x.id === pick.value); if (c) { f.billName.value = c.name; f.billLines.value = c.lines || ''; } } },
+  const pick = h('select.i', { onchange: () => { const c = clients.find((x) => x.id === pick.value); if (c) { f.billName.value = c.name; f.billLines.value = c.lines || ''; f.billName.dispatchEvent(new Event('input')); } } },
     h('option', { value: '' }, clients.length ? 'Fill from saved client…' : 'No saved clients yet'), clients.map((c) => h('option', { value: c.id }, c.name)));
   const saveClient = h('label.check', h('input', { type: 'checkbox' }), 'Save to client list');
+  const web = !job && websiteOwner() ? websiteBox(f) : null;
   const id = await modal(job ? 'Edit job' : 'New job', [
     field('Job name', f.name), h('div.grid2', field(isSolo() ? 'Your role' : 'Default role', f.role), field('Status', f.status)),
     isSolo() && !job ? field('Your day rate', f.dayRate, 'In the job currency. Travel & dark days default to half') : null,
@@ -364,6 +420,7 @@ async function editJob(job) {
     h('div.grid3', field('Location', f.location), field('Project code', f.projectCode, 'Shows on invoices'), field('PO number', f.po)),
     h('h3', { style: { marginTop: '6px' } }, 'Bill to'), pick, field('Client name', f.billName), field('Address & details', f.billLines),
     saveClient,
+    web ? web.el : null,
   ], [{ label: 'Cancel' }, {
     label: job ? 'Save' : 'Create job', primary: true, run: async () => {
       if (!f.name.value.trim()) throw new Error('Give the job a name');
@@ -371,7 +428,10 @@ async function editJob(job) {
       Object.assign(j, { name: f.name.value.trim(), role: f.role.value.trim(), status: f.status.value, currency: f.currency.value, start: f.start.value, end: f.end.value,
         location: f.location.value.trim(), projectCode: f.projectCode.value.trim(), po: f.po.value.trim(), billTo: { name: f.billName.value.trim(), lines: f.billLines.value.trim() } });
       if (saveClient.querySelector('input').checked && j.billTo.name) await S.store.saveClient({ name: j.billTo.name, lines: j.billTo.lines });
+      const webJob = web ? web.value() : null;
+      if (webJob && !webJob.client) throw new Error('Give the website client a name, or untick "Add to ablive.tech"');
       const jid = await S.store.saveJob(j);
+      if (webJob) addToWebsite(webJob);
       if (isSolo() && !job) return { aid: await newAssignment({ ...j, id: jid }, S.user, { role: j.role, rate: num(f.dayRate.value), crewCanEdit: true }) };
       return jid;
     },

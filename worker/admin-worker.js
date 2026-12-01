@@ -2,6 +2,7 @@
  * AB LIVE Timesheets — admin helper (Cloudflare Worker)
  *
  * Lets an *admin* of the timesheet site:
+ *   - add a new job's client, role and year to the ablive.tech website (merging into an existing client)
  *   - set a new temporary password for another user, and flag them to choose their own at next sign-in
  *   - delete another user completely (their login, profile, username, private Individual data and,
  *     if asked, their timesheets on shared jobs)
@@ -12,10 +13,17 @@
  *   SERVICE_ACCOUNT  secret  the whole JSON key file of a Google service account that has the roles
  *                            "Firebase Authentication Admin" and "Cloud Datastore User"
  *
+ *   GITHUB_TOKEN     secret  (optional) fine-grained GitHub token with Contents: Read and write on
+ *                            TheTex141/ABLive-Website — lets new jobs add their client to ablive.tech
+ *   WEBSITE_REPO     text    (optional) defaults to TheTex141/ABLive-Website
+ *   WEBSITE_OWNER    text    (optional) Firebase user id allowed to update the website; any admin if unset
+ *
  * Request:  POST /reset-password   Authorization: Bearer <Firebase ID token of the signed-in admin>
  *           { "uid": "<user id>", "password": "<new temporary password>" }
  *           POST /delete-user      (same Authorization header)
  *           { "uid": "<user id>", "deleteTimesheets": true|false }
+ *           POST /website-job      (same Authorization header)
+ *           { "client": "Esports World Cup", "role": "XPression GFX operator", "year": 2026 }
  * Response: { ok: true, … } or { error: "…" }
  */
 
@@ -156,6 +164,61 @@ export async function deleteUser({ idToken, uid, deleteTimesheets = false, env, 
   return { ok: true, privateDocs, timesheets };
 }
 
+// ───────────── ablive.tech work list (data/work.json in the website repo)
+// Same rules as ablive.tech/admin: a client that's already on the site (by name, grid name or nickname,
+// ignoring case, accents and punctuation) gets the year and role added to its existing entry; never a duplicate.
+export const norm = (v) => String(v || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
+const slugify = (v) => String(v || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'client';
+const uniqCI = (arr) => { const seen = new Set(); return arr.filter((x) => { const k = String(x).toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }); };
+const mergeRoles = (a, b) => uniqCI([...String(a || '').split('·'), ...String(b || '').split('·')].map((x) => x.trim()).filter(Boolean)).join(' · ');
+const keysOf = (c) => [c.name, ...(c.grid || []), ...(c.aliases || [])].map(norm).filter(Boolean);
+
+/** Pure: apply one job to the work list. Returns { data, action, entry }. action: added | merged | unchanged */
+export function applyJobToWork(data, { client, role = '', year }) {
+  const d = { version: 1, ...data, clients: (data.clients || []).map((c) => ({ ...c, years: [...(c.years || [])], grid: [...(c.grid || [])], aliases: [...(c.aliases || [])] })) };
+  const k = norm(client);
+  const hit = d.clients.find((c) => keysOf(c).includes(k));
+  if (hit) {
+    const before = JSON.stringify(hit);
+    if (year) hit.years = [...new Set([...hit.years.map(Number), year])].sort((a, b) => a - b);
+    if (role) hit.role = mergeRoles(hit.role, role);
+    return { data: d, action: JSON.stringify(hit) === before ? 'unchanged' : 'merged', entry: hit };
+  }
+  let id = slugify(client); while (d.clients.some((c) => c.id === id)) id += '-2';
+  const entry = { id, name: client, grid: [client], aliases: [], role, years: year ? [year] : [], bio: '', card: false };
+  d.clients.unshift(entry);
+  return { data: d, action: 'added', entry };
+}
+
+const ghHeaders = (token) => ({ Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'ablive-timesheets-worker' });
+const b64encUtf8 = (str) => { const b = enc.encode(str); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); };
+const b64decUtf8 = (b64) => new TextDecoder().decode(Uint8Array.from(atob(String(b64).replace(/\s/g, '')), (c) => c.charCodeAt(0)));
+
+export async function websiteJob({ idToken, client, role, year, env, fetchImpl = fetch, now = Date.now() }) {
+  client = String(client || '').trim().replace(/\s+/g, ' '); role = String(role || '').trim().replace(/\s+/g, ' ');
+  year = Number(year) || new Date(now).getUTCFullYear();
+  if (!client || client.length > 80) throw new HttpError(400, 'Give the website client a name (up to 80 characters)');
+  if (role.length > 120) throw new HttpError(400, 'Role is too long');
+  if (!(year >= 2000 && year <= 2100)) throw new HttpError(400, 'That year doesn\'t look right');
+  if (!env.GITHUB_TOKEN) throw new HttpError(501, 'Website updates aren\'t set up yet (GITHUB_TOKEN on the Worker)');
+  const { callerUid } = await adminContext({ idToken, env, fetchImpl, now, what: 'update the website' });
+  if (env.WEBSITE_OWNER && env.WEBSITE_OWNER !== callerUid) throw new HttpError(403, 'Only the website owner can add jobs to the website');
+  const repo = env.WEBSITE_REPO || 'TheTex141/ABLive-Website';
+  const url = `https://api.github.com/repos/${repo}/contents/data/work.json`;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const cur = await fetchImpl(`${url}?ref=main`, { headers: ghHeaders(env.GITHUB_TOKEN) });
+    const cj = await cur.json().catch(() => ({}));
+    if (!cur.ok) throw new HttpError(502, cur.status === 401 ? 'GitHub refused the Worker\'s token (expired?)' : `Couldn't read the website's work list: ${cj.message || cur.status}`);
+    const { data, action, entry } = applyJobToWork(JSON.parse(b64decUtf8(cj.content)), { client, role, year });
+    if (action === 'unchanged') return { ok: true, action, name: entry.name, years: entry.years };
+    const put = await fetchImpl(url, { method: 'PUT', headers: { ...ghHeaders(env.GITHUB_TOKEN), 'Content-Type': 'application/json' }, body: JSON.stringify({
+      message: `${action === 'added' ? 'Add' : 'Update'} ${entry.name} (${year}) from Timesheets`, content: b64encUtf8(JSON.stringify(data, null, 2) + '\n'), sha: cj.sha, branch: 'main' }) });
+    if (put.ok) return { ok: true, action, name: entry.name, years: entry.years };
+    if (put.status !== 409 && put.status !== 422) { const pj = await put.json().catch(() => ({})); throw new HttpError(502, `Couldn't save to the website: ${pj.message || put.status}`); }
+  }
+  throw new HttpError(409, 'The website was being edited at the same moment — try again');
+}
+
 function cors(origin, env) {
   const allowed = String(env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
   const ok = allowed.includes(origin);
@@ -171,10 +234,11 @@ export default {
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/') return reply(200, { service: 'AB LIVE Timesheets admin helper', ok: true });
     if (!c.ok) return reply(403, { error: 'Origin not allowed' });
-    if (request.method !== 'POST' || !['/reset-password', '/delete-user'].includes(url.pathname)) return reply(404, { error: 'Not found' });
+    if (request.method !== 'POST' || !['/reset-password', '/delete-user', '/website-job'].includes(url.pathname)) return reply(404, { error: 'Not found' });
     try {
       const body = await request.json().catch(() => ({}));
       const idToken = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
+      if (url.pathname === '/website-job') return reply(200, await websiteJob({ idToken, client: body.client, role: body.role, year: body.year, env }));
       if (url.pathname === '/delete-user') return reply(200, await deleteUser({ idToken, uid: body.uid, deleteTimesheets: body.deleteTimesheets === true, env }));
       return reply(200, await resetPassword({ idToken, uid: body.uid, password: body.password, env }));
     } catch (e) {

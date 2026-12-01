@@ -15,5 +15,8 @@ export const CONFIG = {
   },
   // Address of the Cloudflare Worker that lets admins reset someone's login (see worker/README.md). Empty = not set up.
   adminApi: 'https://ablive-timesheets-admin.rexbloch.workers.dev',
+  // New jobs created by this person (admin) can add their client, role and year to the ablive.tech website.
+  // Needs GITHUB_TOKEN on the admin helper Worker (see worker/README.md). Set ownerName to '' to turn it off.
+  website: { ownerName: 'Alex Bloch', workUrl: 'https://ablive.tech/data/work.json' },
   googleClientId: '294851495169-qkg7doge8d94el70umgovefh5k0rb49v.apps.googleusercontent.com',
 };

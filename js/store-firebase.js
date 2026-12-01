@@ -142,6 +142,19 @@ export async function createFirebaseStore(config) {
       return j;
     },
 
+    /** Owner only: add a new job's client, role and year to ablive.tech via the admin helper. */
+    async websiteJob({ client, role, year }, apiBase) {
+      if (!apiBase) throw new Error('Website updates need the admin helper (adminApi in js/config.js).');
+      const idToken = await auth.currentUser.getIdToken(true);
+      let r;
+      try { r = await fetch(apiBase.replace(/\/+$/, '') + '/website-job', { method: 'POST', headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ client, role, year }) }); }
+      catch (e) { throw new Error('Couldn\'t reach the admin helper to update ablive.tech.'); }
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 404 && j.error === 'Not found') throw new Error('The admin helper needs updating before it can update ablive.tech — see worker/README.md.');
+      if (!r.ok) throw new Error(j.error || `Website update failed (${r.status})`);
+      return j;
+    },
+
     async listClients() { const q = await fs.getDocs(C('clients')); return q.docs.map((x) => ({ id: x.id, ...x.data() })).sort((a, b) => a.name.localeCompare(b.name)); },
     async saveClient(c) { const ref = c.id ? D('clients', c.id) : fs.doc(C('clients')); await fs.setDoc(ref, clean({ ...c, id: ref.id })); return ref.id; },
     async deleteClient(id) { await fs.deleteDoc(D('clients', id)); },

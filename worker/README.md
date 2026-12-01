@@ -1,5 +1,7 @@
 # Admin helper: Cloudflare Worker
 
+It also lets **Alex** (the admin named in `js/config.js` → `website.ownerName`) add a new job's client, role and year to **ablive.tech** straight from the **New job** form. It uses the same rules as ablive.tech/admin: a client already on the site (by name or nickname, e.g. "EWC") gets the year and role added to its existing entry, never a duplicate. New clients are added as a name in the Clients grid; write their bio later in ablive.tech/admin.
+
 This lets an admin press **Users → Reset login** to set a new temporary password for someone and email it to them (they then have to choose their own password the next time they sign in), and **Users → Delete** to remove someone completely.
 
 **Updating it:** when `admin-worker.js` changes, open the Worker in Cloudflare → **Edit code**, replace everything with the new file, and press **Deploy**. The settings and secret stay as they are.
@@ -13,6 +15,8 @@ A website can't change another person's password itself, so this small Worker do
 | `PROJECT_ID` | Text | `ab-live-timesheets` |
 | `ALLOWED_ORIGINS` | Text | `https://timesheets.ablive.tech,https://thetex141.github.io` |
 | `SERVICE_ACCOUNT` | **Secret** | The full contents of the service account's JSON key file |
+| `GITHUB_TOKEN` | **Secret** | *(for ablive.tech updates)* A fine-grained GitHub token with access to **TheTex141/ABLive-Website** only, permission **Contents: Read and write** |
+| `WEBSITE_OWNER` | Text | *(optional)* Alex's Firebase user id. If set, only that account can update ablive.tech; otherwise any admin can |
 
 The service account `timesheets-admin-helper@ab-live-timesheets.iam.gserviceaccount.com` has only these roles:
 - **Firebase Authentication Admin**
