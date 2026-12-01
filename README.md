@@ -70,6 +70,14 @@ Go to **Users → + New user**. Enter their name and email, choose a **username*
 
 Each person should fill in **My profile & invoicing** with their FROM address, phone, invoice prefix and next number, logo URL, and the payment details box. These details go on their invoices, and only that person and admins can read them.
 
+## Phone app (iPhone and Android)
+
+The site installs as an app. On a phone, open https://timesheets.ablive.tech and sign in:
+- **iPhone / iPad:** in Safari tap **Share → Add to Home Screen**.
+- **Android:** tap **Install** on the banner on the Today screen, or Chrome's menu **→ Install app / Add to Home screen**.
+
+It opens full-screen on the **Today** screen: a big **Clock in / Clock out** button with a running timer, today's and this week's hours (with a bar chart and the 10-hour overtime line), what you've earned on the current job, what's unpaid, your jobs and recent shifts. A tab bar along the bottom gives Today, Jobs, Invoices and More. Clocking in writes the start time on today's row of your timesheet (adding the row if needed); clocking out writes the finish time. Overnight shifts are fine. Crew can only clock in on jobs where the admin has ticked *Crew can log their own times*. Updates arrive automatically: the app always fetches the latest version when online (`sw.js`), and keeps a copy so it still opens without signal.
+
 ## How the pieces fit
 
 | File | What it does |

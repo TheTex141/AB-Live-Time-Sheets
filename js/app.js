@@ -97,6 +97,9 @@ async function boot() {
     return;
   }
   window.addEventListener('hashchange', route);
+document.addEventListener('visibilitychange', () => { // back in the app: refresh the clock
+  if (document.visibilityState === 'visible' && S.user && !S.dirty && document.querySelector('.panel.clock')) route();
+});
   window.addEventListener('beforeunload', (e) => { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
   S.store.onAuth(async (u, msg) => {
     S.user = u && !u.pending ? u : null;
@@ -117,11 +120,12 @@ async function route() {
   if (!S.user) return renderLogin();
   if (S.user.mustChangePassword) return renderForceChange();
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
-  const main = shell(parts[0] || '');
+  const main = shell(parts[0] || (phoneHome() ? 'today' : ''));
   main.append(h('div.empty', 'Loading…'));
   try {
     const p = parts[0];
-    if (!p) await (canManage() ? pageDashboard(main) : pageMyJobs(main));
+    if (!p) await (phoneHome() ? pageToday(main) : canManage() ? pageDashboard(main) : pageMyJobs(main));
+    else if (p === 'today') await pageToday(main);
     else if (p === 'jobs' && canManage()) await pageDashboard(main);
     else if (p === 'mine') await pageMyJobs(main);
     else if (p === 'job' && parts[1] && canManage()) await pageJob(main, parts[1]);
@@ -140,9 +144,10 @@ const go = (hash) => { location.hash = hash; };
 function shell(active) {
   const link = (href, label, key) => h('a' + (active === key ? '.on' : ''), { href }, label);
   const nav = h('nav.nav',
-    isAdmin() ? [link('#/', 'Jobs', ''), link('#/mine', 'My timesheets', 'mine'), link('#/invoices', 'Invoices', 'invoices'), h('div.sec', 'Admin'), link('#/users', 'Users', 'users'), link('#/clients', 'Clients', 'clients'), link('#/settings', 'Settings', 'settings')]
-      : isSolo() ? [link('#/', 'My jobs', ''), link('#/invoices', 'Invoices', 'invoices'), link('#/clients', 'Clients', 'clients')]
-      : [link('#/', 'My jobs', ''), link('#/invoices', 'Invoices', 'invoices')],
+    link('#/today', 'Today', 'today'),
+    isAdmin() ? [link('#/jobs', 'Jobs', phoneHome() ? 'jobs' : ''), link('#/mine', 'My timesheets', 'mine'), link('#/invoices', 'Invoices', 'invoices'), h('div.sec', 'Admin'), link('#/users', 'Users', 'users'), link('#/clients', 'Clients', 'clients'), link('#/settings', 'Settings', 'settings')]
+      : isSolo() ? [link('#/jobs', 'My jobs', phoneHome() ? 'jobs' : ''), link('#/invoices', 'Invoices', 'invoices'), link('#/clients', 'Clients', 'clients')]
+      : [link('#/mine', 'My jobs', phoneHome() ? 'mine' : ''), link('#/invoices', 'Invoices', 'invoices')],
     h('div.sec', 'Account'), link('#/profile', 'My profile & invoicing', 'profile'));
   const sh = h('div.shell',
     h('aside.side', h('a', { href: '#/' }, wordmark('.sm')), nav,
@@ -150,6 +155,20 @@ function shell(active) {
         h('div.row', { style: { marginTop: '8px' } }, h('span.chip' + (isAdmin() ? '.info' : isSolo() ? '.good' : ''), ROLE_LABEL[S.user.role] || 'Crew'), S.store.mode === 'demo' ? h('span.chip.warn', 'Demo') : null, h('span.spacer'),
           h('button.btn.sm.ghost', { onclick: async () => { if (S.dirty && !(await confirmBox('Discard unsaved changes and sign out?', 'Sign out', true))) return; S.dirty = false; await S.store.signOut(); location.hash = ''; } }, 'Sign out')))),
     h('div', h('div.topbar', h('button.btn.icon', { onclick: () => sh.classList.toggle('open'), 'aria-label': 'Menu' }, '☰'), wordmark('.sm')), h('main.main')));
+  const jobsHref = canManage() ? '#/jobs' : '#/mine';
+  const tab = (href, label, icon, on) => h('a' + (on ? '.on' : ''), { href }, h('span.ti', { html: icon }), h('span', label));
+  const I = {
+    clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+    jobs: '<svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
+    inv: '<svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6z"/><path d="M9 10h6M9 14h6M9 18h4"/></svg>',
+    more: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
+  };
+  const job = ['jobs', 'mine', 'job', 'a'].includes(active) || (active === '' && !phoneHome());
+  sh.append(h('nav.tabbar',
+    tab('#/today', 'Today', I.clock, active === 'today'),
+    tab(jobsHref, 'Jobs', I.jobs, job),
+    tab('#/invoices', 'Invoices', I.inv, active === 'invoices'),
+    h('a', { href: '#', onclick: (e) => { e.preventDefault(); sh.classList.toggle('open'); } }, h('span.ti', { html: I.more }), h('span', 'More'))));
   sh.querySelector('.side').addEventListener('click', (e) => { if (e.target.closest('a')) sh.classList.remove('open'); });
   const keep = $('.toasts');
   document.body.replaceChildren(sh);
@@ -380,10 +399,10 @@ async function pageJob(main, jobId) {
     h('button' + (view === 'mine' ? '.on' : ''), { type: 'button', 'aria-pressed': String(view === 'mine'), onclick: () => view !== 'mine' && setView('mine') }, 'Just me'),
     h('button' + (view === 'all' ? '.on' : ''), { type: 'button', 'aria-pressed': String(view === 'all'), onclick: () => view !== 'all' && setView('all') }, `All crew (${allRows.length})`));
   head(main, {
-    crumbs: [['Jobs', '#/'], [job.name]], eyebrow: [job.billTo?.name, job.location].filter(Boolean).join(' · ') || 'Job',
+    crumbs: [['Jobs', '#/jobs'], [job.name]], eyebrow: [job.billTo?.name, job.location].filter(Boolean).join(' · ') || 'Job',
     title: job.name, sub: h('span.row', statusChip(job.status), h('span.mono', `${job.start ? fmtDate(job.start, 'short') : '—'} → ${job.end ? fmtDate(job.end, 'short') : '—'}`), job.projectCode ? h('span.mono.muted', job.projectCode) : null),
     actions: [h('button.btn', { onclick: () => editJob(job) }, 'Edit job'), h('button.btn', { disabled: !as.length, title: as.length ? '' : 'Add crew first', onclick: async () => { if (await importTimes({ job, targets: rows.map(({ a, u }) => ({ a, user: u || { id: a.userId, name: a.userName } })) })) route(); } }, 'Import times'), h('button.btn.primary', { onclick: () => addCrew(job, as, users) }, '+ Add crew'),
-      h('button.btn.ghost.danger', { onclick: async () => { if (await confirmBox(`Delete "${job.name}" and all ${as.length} timesheets on it? This can't be undone.`, 'Delete', true)) { await S.store.deleteJob(job.id); toast('Job deleted'); go('#/'); } } }, 'Delete')],
+      h('button.btn.ghost.danger', { onclick: async () => { if (await confirmBox(`Delete "${job.name}" and all ${as.length} timesheets on it? This can't be undone.`, 'Delete', true)) { await S.store.deleteJob(job.id); toast('Job deleted'); go('#/jobs'); } } }, 'Delete')],
   });
   main.append(h('div.row.viewbar', h('span.k', 'Showing'), toggle));
   main.append(h('div.tiles', tile('Crew', rows.length), tile('Hours logged', fmtHours(s('minutes'))), tile('Day rates', money(s('base'), cur)), tile('Overtime', money(s('ot'), cur)),
@@ -451,6 +470,176 @@ async function pageMyJobs(main) {
     h('div.stats', stat('Hours', fmtHours(t.minutes)), stat('Total', money(t.grand, j?.currency)), stat('Unpaid', money(t.remaining, j?.currency)))))));
 }
 
+
+// ───────────────────────────── Today: clock in / out (the phone app's home screen)
+const pad2 = (n) => String(n).padStart(2, '0');
+const localDay = (d = new Date()) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const hhmm = (d = new Date()) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+const shiftDay = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return localDay(d); };
+const OPEN_STATUSES = ['planning', 'live'];
+/** phones and the installed app open on Today */
+let installEvt = null; // Android/Chrome "install app" prompt, kept for the Today banner
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; if (document.querySelector('.panel.clock') && !document.querySelector('.install-banner') && !S.dirty) route(); });
+addEventListener('appinstalled', () => { installEvt = null; document.querySelector('.install-banner')?.remove(); });
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIos = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function installBanner() {
+  if (isStandalone()) return null;
+  try { if (localStorage.getItem('ab.installDismissed')) return null; } catch (e) { /* ignore */ }
+  const close = h('button.btn.sm.ghost', { onclick: (e) => { try { localStorage.setItem('ab.installDismissed', '1'); } catch (x) { /* ignore */ } e.target.closest('.install-banner').remove(); } }, 'Not now');
+  if (installEvt) return h('div.banner.info.install-banner', h('div', h('b', 'Install the app. '), 'Put Timesheets on your home screen and clock in with one tap.'),
+    h('div.row', h('button.btn.sm.primary', { onclick: async () => { const ev = installEvt; installEvt = null; ev.prompt(); await ev.userChoice.catch(() => null); route(); } }, 'Install'), close));
+  if (isIos()) return h('div.banner.info.install-banner', h('div', h('b', 'Get the app. '), 'In Safari tap the Share button ', h('span.share-ic', { html: '<svg viewBox="0 0 24 24"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M6 11v9h12v-9"/></svg>' }), ' then ', h('b', 'Add to Home Screen'), '.'), h('div.row', close));
+  return null;
+}
+const phoneHome = () => matchMedia('(max-width: 700px)').matches || matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+async function myWork() {
+  const as = (await S.store.listAssignments({})).filter((a) => a.userId === S.user.id);
+  const jobs = {};
+  await Promise.all([...new Set(as.map((a) => a.jobId))].map(async (id) => { try { jobs[id] = await S.store.getJob(id); } catch (e) { /* hidden */ } }));
+  return as.filter((a) => jobs[a.jobId]).map((a) => ({ a, job: jobs[a.jobId], t: totals(a) }));
+}
+
+/** a shift that's been clocked in but not out (today, or yesterday for overnight work) */
+function findOpenShift(items) {
+  const today = localDay(), yest = shiftDay(today, -1);
+  for (const it of items) for (const d of it.a.days || []) if (d.clockIn && d.start && !d.finish && (d.date === today || d.date === yest)) return { ...it, day: d };
+  return null;
+}
+
+async function pageToday(main) {
+  const items = await myWork();
+  const now = new Date(), today = localDay(now);
+  const open = findOpenShift(items);
+  const onToday = (it) => (it.job.start && it.job.end && it.job.start <= today && today <= it.job.end) || (it.a.days || []).some((d) => d.date === today);
+  const todays = items.filter(onToday);
+  const others = items.filter((it) => !onToday(it) && OPEN_STATUSES.includes(it.job.status || 'planning'));
+  const first = (S.user.name || '').split(' ')[0];
+  head(main, { eyebrow: now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }), title: first ? `Hi ${first}` : 'Today' });
+  const ib = installBanner(); if (ib) main.append(ib);
+
+  // ── the clock panel
+  const timer = h('div.clock-timer');
+  const status = h('div.clock-status');
+  const panel = h('div.panel.clock');
+  let pick = todays[0] || null;
+  const canLog = (it) => canManage() || it.a.crewCanEdit;
+
+  const tick = () => {
+    if (!timer.isConnected) { clearInterval(iv); return; }
+    if (open) {
+      const ms = Date.now() - open.day.clockIn;
+      const m = Math.max(0, Math.floor(ms / 60000)), sec = Math.max(0, Math.floor(ms / 1000) % 60);
+      timer.textContent = `${Math.floor(m / 60)}:${pad2(m % 60)}:${pad2(sec)}`;
+    } else timer.textContent = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  };
+  const iv = setInterval(tick, 1000);
+
+  async function save(it, mutate) {
+    const fresh = clone(await S.store.getAssignment(it.a.id) || it.a);
+    fresh.days = fresh.days || [];
+    mutate(fresh);
+    fresh.days.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
+    await S.store.saveAssignment(fresh);
+  }
+  async function clockIn(it) {
+    if (!it) return;
+    if (!canLog(it)) { toast('Your admin needs to turn on "Crew can log their own times" for this job first.', 'err'); return; }
+    const existing = (it.a.days || []).find((d) => d.date === today);
+    if (existing?.start && existing?.finish && !(await confirmBox(`You already have ${existing.start}–${existing.finish} for today on ${it.job.name}. Start a new shift and replace those times?`, 'Clock in'))) return;
+    btn.disabled = true;
+    try {
+      const t = hhmm();
+      await save(it, (a) => {
+        let d = a.days.find((x) => x.date === today);
+        if (!d) { d = { date: today, type: 'Live', start: '', finish: '' }; a.days.push(d); }
+        d.start = t; d.finish = ''; d.clockIn = Date.now(); delete d.clockOut;
+      });
+      if (navigator.vibrate) navigator.vibrate(30);
+      toast(`Clocked in at ${t}`, 'ok'); route();
+    } catch (e) { btn.disabled = false; fail(e); }
+  }
+  async function clockOut() {
+    btn.disabled = true;
+    try {
+      const t = hhmm();
+      await save(open, (a) => { const d = a.days.find((x) => x.date === open.day.date); if (d) { d.finish = t; d.clockOut = Date.now(); } });
+      if (navigator.vibrate) navigator.vibrate([30, 60, 30]);
+      toast(`Clocked out at ${t}`, 'ok'); route();
+    } catch (e) { btn.disabled = false; fail(e); }
+  }
+
+  const btn = h('button.clock-btn' + (open ? '.out' : ''), { type: 'button' }, h('span.l1', open ? 'Clock out' : 'Clock in'), h('span.l2', open ? 'End this shift' : 'Start your shift'));
+  const choices = h('div.clock-pick');
+  const renderChoices = () => {
+    choices.replaceChildren(...(todays.length > 1 ? todays : []).map((it) => h('button' + (pick === it ? '.on' : ''), { type: 'button', onclick: () => { pick = it; renderChoices(); } },
+      h('b', it.job.name), h('span', it.a.role || it.job.location || ''))));
+  };
+  if (open) {
+    status.append(h('span.chip.live', 'Clocked in'), h('span', ` since ${open.day.start}`));
+    panel.append(status, h('div.clock-job', open.job.name), h('div.muted.small', [open.a.role, open.day.type, open.day.date !== today ? 'started yesterday' : ''].filter(Boolean).join(' · ')), timer, btn);
+    btn.onclick = clockOut;
+  } else if (todays.length) {
+    renderChoices();
+    status.append(h('span.chip.dim', 'Not clocked in'));
+    const done = todays.map((it) => (it.a.days || []).find((d) => d.date === today && d.start && d.finish)).find(Boolean);
+    panel.append(status, todays.length === 1 ? h('div.clock-job', todays[0].job.name) : h('div.clock-job', 'Which job?'), choices, timer, btn,
+      done ? h('div.muted.small.center', `Today so far: ${done.start}–${done.finish} (${fmtHours(dayMinutes(done))})`) : '');
+    btn.onclick = () => clockIn(pick);
+    if (!canLog(todays[0]) && todays.length === 1) { btn.disabled = true; panel.append(h('div.banner', 'Your admin fills in your times on this job. Ask them to turn on "Crew can log their own times" if you want to clock in here.')); }
+  } else {
+    status.append(h('span.chip.dim', 'No job today'));
+    const sel = h('select.i', others.map((it) => h('option', { value: it.a.id }, `${it.job.name}${it.job.start ? ` · ${fmtDate(it.job.start, 'short')}` : ''}`)));
+    panel.append(status, h('div.clock-job', "You're not booked on anything today"), timer);
+    if (others.length) {
+      panel.append(field('Clock in on', sel), btn);
+      btn.onclick = () => clockIn(others.find((it) => it.a.id === sel.value));
+    } else if (canManage()) panel.append(h('button.btn.primary', { onclick: () => (isSolo() ? editJob() : go('#/jobs')) }, isSolo() ? '+ New job' : 'Go to jobs'));
+    else panel.append(h('div.muted.small.center', 'When your admin adds you to a job it shows up here.'));
+  }
+  main.append(panel);
+  tick();
+
+  // ── numbers
+  const weekStart = shiftDay(today, -((now.getDay() + 6) % 7));
+  const week = Array.from({ length: 7 }, (_, i) => shiftDay(weekStart, i));
+  const live = open ? Math.floor((Date.now() - open.day.clockIn) / 60000) : 0;
+  const minsOn = (date) => items.reduce((acc, it) => acc + (it.a.days || []).filter((d) => d.date === date).reduce((m, d) => m + (dayMinutes(d) || 0), 0), 0) + (open && open.day.date === date ? live : 0);
+  const weekMins = week.map(minsOn);
+  const cur = items.map((it) => [it.job.currency || 'EUR', it.t.remaining]);
+  const focus = open || (todays.length ? { ...pick } : null);
+  main.append(h('div.tiles.today-tiles',
+    tile('Today', fmtHours(minsOn(today)), open ? 'running' : null),
+    tile('This week', fmtHours(weekMins.reduce((x, y) => x + y, 0)), `${weekMins.filter(Boolean).length} day${weekMins.filter(Boolean).length === 1 ? '' : 's'}`),
+    focus ? tile('This job', money(focus.t.grand, focus.job.currency), `${fmtHours(focus.t.minutes)} logged`) : tile('Jobs', items.length),
+    tile('Unpaid', sumByCur(cur.length ? cur : [['EUR', 0]]), null, 'hi')));
+
+  // ── week bars
+  const max = Math.max(600, ...weekMins);
+  main.append(h('div.panel', h('div.panel-h', h('h3', 'This week')),
+    h('div.weekbars', week.map((d, i) => h('div.wb' + (d === today ? '.on' : ''),
+      h('div.wb-v', weekMins[i] ? fmtHours(weekMins[i]) : ''),
+      h('div.wb-bar', h('i', { style: { height: `${Math.round((weekMins[i] / max) * 100)}%` } }), h('b', { style: { bottom: `${Math.round((600 / max) * 100)}%` }, title: 'Overtime starts after 10 hours' })),
+      h('div.wb-d', new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short' })))))));
+
+  // ── jobs
+  const rank = (it) => (open && it === open) || onToday(it) ? 0 : (it.job.start || '') >= today ? 1 : 2;
+  const list = items.slice().sort((x, y) => rank(x) - rank(y) || (rank(x) === 2 ? String(y.job.start).localeCompare(String(x.job.start)) : String(x.job.start).localeCompare(String(y.job.start)))).slice(0, 8);
+  if (list.length) main.append(h('div.panel', h('div.panel-h', h('h3', 'Your jobs'), h('span.spacer'), h('a.btn.sm.ghost', { href: canManage() ? '#/jobs' : '#/mine' }, 'All')),
+    h('div.joblist', list.map((it) => h('a.jl', { href: `#/a/${encodeURIComponent(it.a.id)}` },
+      h('div.jl-main', h('div.jl-t', it.job.name), h('div.jl-m', [it.job.start && `${fmtDate(it.job.start, 'short')} → ${fmtDate(it.job.end, 'short')}`, it.job.location].filter(Boolean).join(' · '))),
+      h('div.jl-side', onToday(it) ? h('span.chip.live', 'Today') : statusChip(it.job.status), h('div.jl-v', money(it.t.grand, it.job.currency)), h('div.jl-m', `${fmtHours(it.t.minutes)} h`)))))));
+
+  // ── recent days
+  const recent = items.flatMap((it) => (it.a.days || []).filter((d) => d.start && d.date <= today).map((d) => ({ it, d, c: dayCalc(it.a, d) })))
+    .sort((x, y) => (x.d.date < y.d.date ? 1 : -1)).slice(0, 6);
+  if (recent.length) main.append(h('div.panel', h('div.panel-h', h('h3', 'Recent shifts')),
+    h('div.joblist', recent.map(({ it, d, c }) => h('a.jl', { href: `#/a/${encodeURIComponent(it.a.id)}` },
+      h('div.jl-main', h('div.jl-t', fmtDate(d.date, 'short')), h('div.jl-m', `${it.job.name} · ${d.type || ''}`)),
+      h('div.jl-side', h('div.jl-v.mono', d.finish ? `${d.start}–${d.finish}` : `${d.start}–…`), h('div.jl-m', `${c.minutes !== null ? fmtHours(c.minutes) : 'running'}${c.ot ? ` · ${c.ot} OT` : ''}`)))))));
+}
+
 // ───────────────────────────── the timesheet
 async function pageAssignment(main, id, tabArg) {
   const saved = await S.store.getAssignment(id);
@@ -468,7 +657,7 @@ async function pageAssignment(main, id, tabArg) {
   const setDirty = (v = true) => { S.dirty = v; saveBar.style.display = v ? 'flex' : 'none'; };
 
   head(main, {
-    crumbs: admin && !solo ? [['Jobs', '#/'], [job.name, `#/job/${job.id}`], [owner?.name || A.userName]] : [['My jobs', '#/'], [job.name]],
+    crumbs: admin && !solo ? [['Jobs', '#/jobs'], [job.name, `#/job/${job.id}`], [owner?.name || A.userName]] : [['My jobs', solo ? '#/jobs' : '#/mine'], [job.name]],
     eyebrow: [owner?.name || A.userName, A.role].filter(Boolean).join(' · '), title: job.name,
     sub: h('span.row', statusChip(job.status), h('span.mono', `${A.days.length} days · ${cur}${home() !== cur ? ' → ' + home() : ''}`), canDays && !admin ? h('span.chip.info', 'You can log your times') : null),
     actions: [
@@ -476,7 +665,7 @@ async function pageAssignment(main, id, tabArg) {
       h('button.btn', { onclick: hoursReport }, 'Hours report (PDF)'),
       h('button.btn.primary', { onclick: newInvoice }, 'Generate invoice'),
       solo ? h('button.btn', { onclick: () => editJob(job) }, 'Edit job') : null,
-      solo ? h('button.btn.ghost.danger', { onclick: async () => { if (await confirmBox(`Delete "${job.name}" with its timesheet and invoices? This can't be undone.`, 'Delete', true)) { S.dirty = false; await S.store.deleteJob(job.id); toast('Job deleted'); go('#/'); } } }, 'Delete job') : null,
+      solo ? h('button.btn.ghost.danger', { onclick: async () => { if (await confirmBox(`Delete "${job.name}" with its timesheet and invoices? This can't be undone.`, 'Delete', true)) { S.dirty = false; await S.store.deleteJob(job.id); toast('Job deleted'); go('#/jobs'); } } }, 'Delete job') : null,
     ].filter(Boolean),
   });
   const tilesBox = h('div');

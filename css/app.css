@@ -198,6 +198,77 @@ table.t a.rowlink:hover { color: #fff; text-decoration: underline; text-decorati
   h1 { font-size: 25px; }
   .tile .v { font-size: 22px; }
 }
+
+/* ── Today / clock (phone home screen) */
+.center { text-align: center; }
+.panel.clock { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 22px 18px 24px; text-align: center;
+  background: radial-gradient(120% 90% at 50% 0%, rgba(227,20,31,.12), transparent 60%), var(--panel); }
+.clock-status { display: flex; align-items: center; gap: 6px; color: var(--muted); font: 500 13px var(--mono); }
+.clock-job { font: 700 24px/1.15 var(--display); color: var(--text); letter-spacing: .02em; text-transform: uppercase; }
+.clock-timer { font: 600 54px/1 var(--mono); color: var(--text); font-variant-numeric: tabular-nums; letter-spacing: -.02em; margin: 6px 0 4px; }
+.clock-btn { width: 210px; height: 210px; border-radius: 50%; border: 0; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  background: radial-gradient(circle at 50% 35%, #ff3b45, var(--accent) 60%, #a50d15); color: #fff;
+  box-shadow: 0 0 0 10px rgba(227,20,31,.12), 0 0 0 22px rgba(227,20,31,.06), 0 18px 40px rgba(227,20,31,.35);
+  transition: transform .12s ease, box-shadow .2s ease; -webkit-tap-highlight-color: transparent; margin: 14px 0 10px; }
+.clock-btn:active { transform: scale(.96); }
+.clock-btn:disabled { opacity: .45; cursor: default; }
+.clock-btn .l1 { font: 800 32px/1 var(--display); letter-spacing: .08em; text-transform: uppercase; }
+.clock-btn .l2 { font: 500 11px var(--mono); letter-spacing: .14em; text-transform: uppercase; opacity: .85; }
+.clock-btn.out { background: radial-gradient(circle at 50% 35%, #2a303c, #161a22 65%); border: 2px solid var(--accent);
+  box-shadow: 0 0 0 10px rgba(227,20,31,.10), 0 18px 40px rgba(0,0,0,.45); animation: clockpulse 2.4s infinite; }
+@keyframes clockpulse { 0%,100% { box-shadow: 0 0 0 10px rgba(227,20,31,.10), 0 18px 40px rgba(0,0,0,.45); } 50% { box-shadow: 0 0 0 18px rgba(227,20,31,.04), 0 18px 40px rgba(0,0,0,.45); } }
+.clock .field { width: 100%; max-width: 360px; text-align: left; }
+.clock .banner { max-width: 420px; text-align: left; }
+.clock-pick { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; width: 100%; }
+.clock-pick:empty { display: none; }
+.clock-pick button { flex: 1 1 140px; max-width: 220px; text-align: left; padding: 10px 12px; border-radius: 10px; background: var(--panel2); border: 1px solid var(--line2); color: var(--text2); cursor: pointer; }
+.clock-pick button b { display: block; color: var(--text); font: 700 15px var(--display); text-transform: uppercase; letter-spacing: .04em; }
+.clock-pick button span { font-size: 12px; color: var(--dim); }
+.clock-pick button.on { border-color: var(--accent); background: rgba(227,20,31,.1); }
+.today-tiles { margin-top: 14px; }
+
+.weekbars { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; align-items: end; }
+.wb { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.wb-v { font: 500 11px var(--mono); color: var(--muted); min-height: 15px; }
+.wb-bar { position: relative; width: 100%; max-width: 38px; height: 110px; border-radius: 6px; background: var(--panel2); overflow: hidden; }
+.wb-bar i { position: absolute; left: 0; right: 0; bottom: 0; background: linear-gradient(var(--cyan), #2a8f9c); border-radius: 6px 6px 0 0; }
+.wb-bar b { position: absolute; left: 0; right: 0; border-top: 1px dashed rgba(227,20,31,.7); }
+.wb.on .wb-bar i { background: linear-gradient(#ff3b45, var(--accent)); }
+.wb-d { font: 600 11px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
+.wb.on .wb-d { color: var(--text); }
+
+.joblist { display: flex; flex-direction: column; }
+.jl { display: flex; align-items: center; gap: 12px; padding: 12px 2px; border-top: 1px solid var(--line); }
+.jl:first-child { border-top: 0; }
+.jl:hover .jl-t { color: var(--accent); }
+.jl-main { flex: 1; min-width: 0; }
+.jl-t { font: 700 16px var(--display); color: var(--text); text-transform: uppercase; letter-spacing: .03em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jl-m { font-size: 12.5px; color: var(--dim); }
+.jl-side { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; text-align: right; }
+.jl-v { font: 600 14px var(--mono); color: var(--text); }
+
+.install-banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between; margin-bottom: 14px; }
+.share-ic svg { width: 16px; height: 16px; vertical-align: -3px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* phone tab bar */
+.tabbar { display: none; }
+@media (max-width: 700px) {
+  .tabbar { display: grid; grid-template-columns: repeat(4, 1fr); position: fixed; left: 0; right: 0; bottom: 0; z-index: 35;
+    background: rgba(8,10,14,.94); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-top: 1px solid var(--line);
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); }
+  .tabbar a { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 0; color: var(--dim); font: 600 10.5px var(--mono); letter-spacing: .1em; text-transform: uppercase; -webkit-tap-highlight-color: transparent; }
+  .tabbar a.on { color: var(--text); }
+  .tabbar .ti svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .tabbar a.on .ti svg { stroke: var(--accent); }
+  .main { padding-bottom: calc(96px + env(safe-area-inset-bottom)) !important; }
+  .savebar { bottom: calc(76px + env(safe-area-inset-bottom)); }
+  .topbar { padding-top: calc(12px + env(safe-area-inset-top)); }
+  .today-tiles { grid-template-columns: 1fr 1fr; }
+  .toasts { bottom: calc(84px + env(safe-area-inset-bottom)) !important; left: 12px; right: 12px; align-items: stretch; }
+  .clock-timer { font-size: 46px; }
+}
+@media (display-mode: standalone) { body { overscroll-behavior-y: none; } }
+
 @media print {
   body { background: #fff; color: #000; }
   .side, .topbar, .btn, .tabs, .savebar, .no-print { display: none !important; }
