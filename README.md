@@ -70,6 +70,13 @@ Go to **Users → + New user**. Enter their name and email, choose a **username*
 
 Each person should fill in **My profile & invoicing** with their FROM address, phone, invoice prefix and next number, logo URL, and the payment details box. These details go on their invoices, and only that person and admins can read them.
 
+## Day rate or hourly rate
+
+Each timesheet is paid either by the **day** or by the **hour** (Rates & rules → Pay → *Day rate / Hourly rate*; also chosen with *per day / per hour* when adding crew or, for Individuals, creating a job).
+- **Hourly:** each day pays its hours × the hourly rate for that type of day (Travel and Dark default to half; change them in *Hourly rate per type of day*). Paid hours can be exact or rounded up to the ¼ hour, ½ hour or started hour. The timesheet shows the working under each day's pay (e.g. `8.5 h × £40.00`), invoices note the hours and rate, and the Google Sheet export uses matching formulas.
+- **Overtime** works in both modes and can be switched off (*Pay overtime*). In hourly mode with overtime on, hours up to the threshold (10 by default) are paid at the hourly rate and the rest as OT at 1.5× then 2× the hourly rate. With it off, every hour is paid at the hourly rate.
+- Days with no start/finish pay nothing in hourly mode.
+
 ## Phone app (iPhone and Android)
 
 The site installs as an app. On a phone, open https://timesheets.ablive.tech and sign in:

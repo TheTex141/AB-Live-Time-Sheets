@@ -5,6 +5,10 @@
    - Overtime starts after `otThreshold` hours (10). Hourly base = day rate ÷ `otBaseHours` (10).
      First `tier1Hours` (2) OT hours at ×1.5, every hour after at ×2.
    - OT hours are rounded per `otRounding` ('up' to the started hour by default), or a per-day override.
+   Hourly pay (a.payBasis === 'hour'): each day pays hours × the hourly rate for its type
+   (a.hourRates, defaults to a.hourlyRate; Travel/Dark half). With overtime on, hours up to the threshold
+   are paid at that rate and the rest as OT (OT hourly base = a.hourlyRate). Base hours can be rounded
+   per `hourRounding` ('exact' by default). `otEnabled: false` turns overtime off in either mode.
 */
 
 export const DAY_TYPES = ['Travel', 'Dark', 'Setup', 'Rehearsal', 'Live', 'Derig'];
@@ -27,7 +31,41 @@ export function defaultRates(dayRate) {
 }
 
 export function defaultRules() {
-  return { otThreshold: 10, otBaseHours: 10, tier1Hours: 2, tier1Mult: 1.5, tier2Mult: 2, otRounding: 'up' };
+  return { otThreshold: 10, otBaseHours: 10, tier1Hours: 2, tier1Mult: 1.5, tier2Mult: 2, otRounding: 'up', otEnabled: true, hourRounding: 'exact' };
+}
+
+/** true when this timesheet is paid by the hour rather than by the day */
+export const isHourly = (a) => a?.payBasis === 'hour';
+
+export function defaultHourRates(hourlyRate) {
+  const r = Number(hourlyRate) || 0;
+  return { Travel: r / 2, Dark: r / 2, Setup: r, Rehearsal: r, Live: r, Derig: r };
+}
+
+/** the hourly rate for a day type (hourly timesheets) */
+export function hourRateFor(a, type) {
+  const rates = { ...defaultHourRates(a.hourlyRate), ...(a.hourRates || {}) };
+  const v = rates[type];
+  return v === undefined || v === null || v === '' ? Number(a.hourlyRate) || 0 : Number(v) || 0;
+}
+
+/** round paid hours: exact (2dp), quarter / half (up to the next ¼ or ½ hour), up (started hour), nearest */
+export function roundHours(hours, mode) {
+  if (!(hours > 0)) return 0;
+  const eps = 1e-9;
+  switch (mode) {
+    case 'quarter': return Math.ceil(hours * 4 - eps) / 4;
+    case 'half': return Math.ceil(hours * 2 - eps) / 2;
+    case 'up': return Math.ceil(hours - eps);
+    case 'nearest': return Math.round(hours);
+    case 'nearest15': return Math.round(hours * 4) / 4;
+    default: return Math.round(hours * 100) / 100;
+  }
+}
+
+/** "£450/day" or "£30/hr" */
+export function rateLabel(a, cur) {
+  return isHourly(a) ? `${money(a.hourlyRate, cur)}/hr` : `${money(a.dayRate, cur)}/day`;
 }
 
 /** "9:00" / "09:00" / "0900" → minutes since midnight, or null */
@@ -77,7 +115,7 @@ export function rateFor(a, type) {
 
 export function otRates(a) {
   const r = { ...defaultRules(), ...(a.rules || {}) };
-  const hourly = (Number(a.dayRate) || 0) / (Number(r.otBaseHours) || 10);
+  const hourly = isHourly(a) ? Number(a.hourlyRate) || 0 : (Number(a.dayRate) || 0) / (Number(r.otBaseHours) || 10);
   return { hourly, t1: hourly * Number(r.tier1Mult), t2: hourly * Number(r.tier2Mult), rules: r };
 }
 
@@ -85,7 +123,8 @@ export function dayCalc(a, day) {
   const { t1, t2, rules } = otRates(a);
   const minutes = dayMinutes(day);
   const hours = minutes === null ? null : minutes / 60;
-  const eligible = !NO_OT_TYPES.includes(day.type);
+  const otOn = rules.otEnabled !== false;
+  const eligible = otOn && !NO_OT_TYPES.includes(day.type);
   let ot = 0;
   const hasOverride = day.otOverride !== undefined && day.otOverride !== null && day.otOverride !== '';
   if (eligible) {
@@ -94,8 +133,20 @@ export function dayCalc(a, day) {
   }
   const t1Hours = Math.min(ot, Number(rules.tier1Hours));
   const t2Hours = Math.max(0, ot - Number(rules.tier1Hours));
-  const pay = day.type ? rateFor(a, day.type) : 0;
-  return { minutes, hours, ot, otOverridden: hasOverride, t1Hours, t2Hours, t1Amt: t1Hours * t1, t2Amt: t2Hours * t2, pay, eligible };
+  let pay = 0, paidHours = null, rate = 0;
+  if (isHourly(a)) {
+    rate = day.type ? hourRateFor(a, day.type) : 0;
+    if (hours !== null) {
+      // with overtime on, hours past the threshold are paid as OT instead
+      const capped = eligible ? Math.min(hours, Number(rules.otThreshold)) : hours;
+      paidHours = roundHours(capped, rules.hourRounding);
+      pay = Math.round(paidHours * rate * 100) / 100;
+    }
+  } else {
+    rate = day.type ? rateFor(a, day.type) : 0;
+    pay = rate;
+  }
+  return { minutes, hours, ot, otOverridden: hasOverride && eligible, t1Hours, t2Hours, t1Amt: t1Hours * t1, t2Amt: t2Hours * t2, pay, rate, paidHours, eligible };
 }
 
 const sum = (xs) => xs.reduce((s, x) => s + (Number(x) || 0), 0);
@@ -113,6 +164,7 @@ export function totals(a) {
   const invoiced = sum((a.invoices || []).map((i) => i.amount));
   const paid = sum((a.payments || []).map((p) => p.amount));
   const minutes = sum(rows.map((r) => r.minutes || 0));
+  const paidHours = sum(rows.map((r) => r.paidHours || 0));
   const count = (t) => rows.filter((r) => r.day.type === t).length;
   // OT still to invoice (per tier), using the per-day invoiced flags
   const flags = a.otInvoiced || {};
@@ -131,7 +183,7 @@ export function totals(a) {
   return {
     rows, base: r2(base), otT1: r2(otT1), otT2: r2(otT2), ot: r2(otT1 + otT2), expenses: r2(expenses), discount: r2(discount),
     grand: r2(grand), invoiced: r2(invoiced), paid: r2(paid), remaining: r2(grand - paid), toInvoice: r2(grand - invoiced),
-    otT1Open: r2(otT1Open), otT2Open: r2(otT2Open), minutes,
+    otT1Open: r2(otT1Open), otT2Open: r2(otT2Open), minutes, paidHours: r2(paidHours), hourly: isHourly(a),
     daysWorked: rows.length, travelDays: count('Travel'), darkDays: count('Dark'),
     weeks: weeks.map((m, i) => ({ week: i + 1, minutes: m || 0 })), fx,
   };

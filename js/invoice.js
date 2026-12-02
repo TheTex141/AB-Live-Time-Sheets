@@ -1,5 +1,5 @@
 /* Invoices — draft from a timesheet, and a printable page in the layout of the EFG invoice. */
-import { totals, money, fmtDate } from './calc.js';
+import { totals, money, fmtDate, isHourly } from './calc.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const iso = (d) => d.toISOString().slice(0, 10);
@@ -17,7 +17,8 @@ export function draftInvoice(a, job, user) {
   const openExp = (a.expenses || []).filter((e) => !billedExp.has(e.id));
   const head = [job.name, a.role || job.role].filter(Boolean).join(' - ');
   const items = [];
-  items.push({ desc: [head, job.projectCode].filter(Boolean).join(' - '), amount: baseOpen, kind: 'base' });
+  const hrsNote = isHourly(a) && !sumKind('base') && t.paidHours ? ` (${t.paidHours} HRS @ ${money(a.hourlyRate, job.currency || 'EUR')}/HR)` : '';
+  items.push({ desc: [head, job.projectCode].filter(Boolean).join(' - ') + hrsNote, amount: baseOpen, kind: 'base' });
   items.push({ desc: `${head} - OVERTIME`, amount: otOpen, kind: 'ot' });
   openExp.forEach((e) => items.push({ desc: `${head} - ${String(e.desc || 'EXPENSE').toUpperCase()}`, amount: r2(e.amount), kind: 'exp', expenseId: e.id }));
   if (Number(a.discount) && !prev.some((i) => i.breakdown?.discount)) items.push({ desc: `${head} - DISCOUNT`, amount: -r2(a.discount), kind: 'discount' });

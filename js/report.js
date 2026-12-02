@@ -1,6 +1,6 @@
 /* Hours report — a clean, printable record of hours worked, to send as proof alongside an invoice.
    AB Live look (condensed display type, red LIVE tag, cyan rules, mono figures) on a white page so it prints well. */
-import { totals, money, fmtHours, fmtDate } from './calc.js';
+import { totals, money, fmtHours, fmtDate, isHourly } from './calc.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const wd = (iso) => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' });
@@ -134,7 +134,7 @@ export function hoursReportHtml({ a, job, user, company = 'AB LIVE', opts = {} }
     <div class="tiles">${tiles.map(([k, v, s]) => `<div class="tile"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div>${s ? `<div class="s">${esc(s)}</div>` : ''}</div>`).join('')}</div>
     <table>
       <thead><tr><th>Date</th><th>Type</th><th class="num">Start</th><th class="num">Finish</th><th class="num">Hours</th><th class="num">OT hrs</th>
-        ${showMoney ? `<th class="num">Day rate</th><th class="num">Overtime</th>` : ''}${showNotes ? '<th>Notes</th>' : ''}</tr></thead>
+        ${showMoney ? `<th class="num">${isHourly(a) ? 'Pay' : 'Day rate'}</th><th class="num">Overtime</th>` : ''}${showNotes ? '<th>Notes</th>' : ''}</tr></thead>
       <tbody>${body || `<tr><td colspan="9" style="text-align:center;color:#8A8D93;padding:24px">No days in this period.</td></tr>`}</tbody>
       <tfoot><tr><td class="label" colspan="4">Total</td><td class="num">${fmtHours(t.minutes)}</td><td class="num">${otTotal || ''}</td>
         ${showMoney ? `<td class="num">${money(t.base, cur)}</td><td class="num">${money(t.ot, cur)}</td>` : ''}${showNotes ? '<td></td>' : ''}</tr></tfoot>

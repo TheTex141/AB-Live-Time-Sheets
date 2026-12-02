@@ -1,6 +1,6 @@
 /* AB LIVE Timesheets — app shell, router and pages */
 import { CONFIG } from './config.js';
-import { DAY_TYPES, CURRENCIES, dayMinutes, totals, money, fmtHours, fmtDate, parseTime, fmtTime, dateRange, defaultRates, defaultRules, dayCalc } from './calc.js';
+import { DAY_TYPES, CURRENCIES, dayMinutes, totals, money, fmtHours, fmtDate, parseTime, fmtTime, dateRange, defaultRates, defaultRules, dayCalc, isHourly, defaultHourRates, otRates, rateLabel } from './calc.js';
 import { createLocalStore } from './store-local.js';
 import { buildTimesheetExport, buildInvoiceExport, createGoogleSheet, createLiveJobsSheet } from './sheets.js';
 import { draftInvoice, invoiceRecord, openInvoiceWindow } from './invoice.js';
@@ -407,7 +407,7 @@ async function editJob(job) {
     status: h('select.i', ['planning', 'live', 'wrapped', 'invoiced', 'paid'].map((s) => h('option', { value: s, selected: s === j.status }, s[0].toUpperCase() + s.slice(1)))),
     currency: h('select.i', curOpts(j.currency)), start: inp(j.start, { type: 'date' }), end: inp(j.end, { type: 'date' }),
     location: inp(j.location), projectCode: inp(j.projectCode), po: inp(j.po),
-    dayRate: inp(num(S.settings.defaultDayRate) || 450, { type: 'number', step: '0.01', min: '0' }),
+    dayRate: rateField(j.currency || S.settings.defaultCurrency || 'EUR', num(S.settings.defaultDayRate) || 450),
     billName: inp(j.billTo?.name), billLines: h('textarea.i', { placeholder: 'Company reg. nr.\nStreet\nPostcode City\nCountry' }, j.billTo?.lines || ''),
   };
   const pick = h('select.i', { onchange: () => { const c = clients.find((x) => x.id === pick.value); if (c) { f.billName.value = c.name; f.billLines.value = c.lines || ''; f.billName.dispatchEvent(new Event('input')); } } },
@@ -416,7 +416,7 @@ async function editJob(job) {
   const web = !job && websiteOwner() ? websiteBox(f) : null;
   const id = await modal(job ? 'Edit job' : 'New job', [
     field('Job name', f.name), h('div.grid2', field(isSolo() ? 'Your role' : 'Default role', f.role), field('Status', f.status)),
-    isSolo() && !job ? field('Your day rate', f.dayRate, 'In the job currency. Travel & dark days default to half') : null,
+    isSolo() && !job ? f.dayRate.el : null,
     h('div.grid3', field('Start', f.start), field('End', f.end), field('Currency', f.currency)),
     h('div.grid3', field('Location', f.location), field('Project code', f.projectCode, 'Shows on invoices'), field('PO number', f.po)),
     h('h3', { style: { marginTop: '6px' } }, 'Bill to'), pick, field('Client name', f.billName), field('Address & details', f.billLines),
@@ -433,7 +433,7 @@ async function editJob(job) {
       if (webJob && !webJob.client) throw new Error('Give the website client a name, or untick "Add to ablive.tech"');
       const jid = await S.store.saveJob(j);
       if (webJob) addToWebsite(webJob);
-      if (isSolo() && !job) return { aid: await newAssignment({ ...j, id: jid }, S.user, { role: j.role, rate: num(f.dayRate.value), crewCanEdit: true }) };
+      if (isSolo() && !job) return { aid: await newAssignment({ ...j, id: jid }, S.user, { role: j.role, rate: f.dayRate.value(), basis: f.dayRate.basis(), crewCanEdit: true }) };
       return jid;
     },
   }], { wide: true });
@@ -466,25 +466,41 @@ async function pageJob(main, jobId) {
       h('button.btn.ghost.danger', { onclick: async () => { if (await confirmBox(`Delete "${job.name}" and all ${as.length} timesheets on it? This can't be undone.`, 'Delete', true)) { await S.store.deleteJob(job.id); toast('Job deleted'); go('#/jobs'); } } }, 'Delete')],
   });
   main.append(h('div.row.viewbar', h('span.k', 'Showing'), toggle));
-  main.append(h('div.tiles', tile('Crew', rows.length), tile('Hours logged', fmtHours(s('minutes'))), tile('Day rates', money(s('base'), cur)), tile('Overtime', money(s('ot'), cur)),
+  main.append(h('div.tiles', tile('Crew', rows.length), tile('Hours logged', fmtHours(s('minutes'))), tile('Base pay', money(s('base'), cur)), tile('Overtime', money(s('ot'), cur)),
     tile('Total', money(s('grand'), cur), null, 'hi'), tile('Invoiced', money(s('invoiced'), cur)), tile('Paid', money(s('paid'), cur), null, 'good'), tile('Unpaid', money(s('remaining'), cur), null, 'warn')));
   main.append(h('div.panel', h('div.panel-h', h('h3', view === 'mine' ? 'My timesheet' : 'Crew timesheets')),
-    rows.length ? h('div.tbl-wrap', h('table.t', h('thead', h('tr', ['Crew', 'Role', 'Day rate', 'Days', 'Hours', 'Day rates', 'OT', 'Total', 'Invoiced', 'Paid', 'Unpaid'].map((x, i) => h('th' + (i > 1 ? '.num' : ''), x)))),
+    rows.length ? h('div.tbl-wrap', h('table.t', h('thead', h('tr', ['Crew', 'Role', 'Rate', 'Days', 'Hours', 'Base pay', 'OT', 'Total', 'Invoiced', 'Paid', 'Unpaid'].map((x, i) => h('th' + (i > 1 ? '.num' : ''), x)))),
       h('tbody', rows.map(({ a, t, u }) => h('tr',
         h('td', h('a.rowlink', { href: `#/a/${encodeURIComponent(a.id)}` }, u?.name || a.userName || 'Unknown'), a.crewCanEdit ? h('span.chip.dim', { style: { marginLeft: '8px' } }, 'Self-logs') : null),
-        h('td', a.role || ''), h('td.num', money(a.dayRate, cur)), h('td.num', t.daysWorked), h('td.num', fmtHours(t.minutes)), h('td.num', money(t.base, cur)), h('td.num', money(t.ot, cur)),
+        h('td', a.role || ''), h('td.num', rateLabel(a, cur)), h('td.num', t.daysWorked), h('td.num', fmtHours(t.minutes)), h('td.num', money(t.base, cur)), h('td.num', money(t.ot, cur)),
         h('td.num.strong', money(t.grand, cur)), h('td.num', money(t.invoiced, cur)), h('td.num.good-t', money(t.paid, cur)), h('td.num' + (t.remaining > 0 ? '.warn-t' : ''), money(t.remaining, cur)))))))
       : h('div.empty', view === 'mine' && allRows.length ? "You're not on this job's crew. Switch to \"All crew\" to see everyone, or use \"+ Add crew\" to add yourself." : 'Nobody on this job yet — use "+ Add crew".')));
 }
 
 /** create a timesheet for `u` on `job` (blank days across the job dates unless given); returns its id */
-async function newAssignment(job, u, { role = '', rate = 450, crewCanEdit = false, days } = {}) {
+async function newAssignment(job, u, { role = '', rate = 450, basis = 'day', crewCanEdit = false, days } = {}) {
   if (!days) { const ds = dateRange(job.start, job.end); days = ds.map((d, i) => ({ date: d, type: i === 0 || i === ds.length - 1 ? 'Travel' : 'Live', start: '', finish: '' })); }
   const home = u.billing?.homeCurrency || S.settings.homeCurrency || 'GBP';
   const a = { id: `${job.id}_${u.id}`, jobId: job.id, userId: u.id, userName: u.name, role, dayRate: rate, rates: defaultRates(rate),
     rules: { ...defaultRules(), ...(S.settings.defaultRules || {}) }, fxLive: true, fxRate: (await tryLiveRate(job.currency || 'EUR', home))?.rate || num(S.settings.defaultFx) || 0.84, homeCurrency: home,
     crewCanEdit, days, expenses: [], invoices: [], payments: [], otInvoiced: {}, discount: 0 };
+  if (basis === 'hour') Object.assign(a, { payBasis: 'hour', hourlyRate: rate, hourRates: defaultHourRates(rate), dayRate: Math.round(rate * 10 * 100) / 100, rates: defaultRates(Math.round(rate * 10 * 100) / 100) });
   await S.store.saveAssignment(a); return a.id;
+}
+
+/** rate input with a per day / per hour switch; returns { el, value(), basis() } */
+function rateField(cur, dayDefault) {
+  const rate = inp(dayDefault, { type: 'number', step: '0.01', min: '0' });
+  const per = h('select.i.per', h('option', { value: 'day' }, 'per day'), h('option', { value: 'hour' }, 'per hour'));
+  const hint = h('span.hint', 'Travel & dark days default to half');
+  per.onchange = () => {
+    const v = num(rate.value);
+    if (per.value === 'hour' && v > 100) rate.value = Math.round(v / 10 * 100) / 100; // 450/day → 45/hr as a starting point
+    if (per.value === 'day' && v && v <= 100) rate.value = Math.round(v * 10 * 100) / 100;
+    hint.textContent = per.value === 'hour' ? 'Each day pays its hours × this rate. Travel & dark default to half' : 'Travel & dark days default to half';
+  };
+  const el = h('div.f', h('span', `Rate (${cur})`), h('div.rate-per', rate, per), hint);
+  return { el, value: () => num(rate.value), basis: () => per.value };
 }
 
 async function addCrew(job, existing, users) {
@@ -494,20 +510,20 @@ async function addCrew(job, existing, users) {
   const dr = num(S.settings.defaultDayRate) || 450;
   const user = h('select.i', free.map((u) => h('option', { value: u.id }, `${u.name} (${u.email})`)));
   const role = inp(job.role || '');
-  const rate = inp(dr, { type: 'number', step: '0.01', min: '0' });
+  const rate = rateField(job.currency, dr);
   const from = h('select.i', h('option', { value: '' }, job.start && job.end ? `Job dates (${dateRange(job.start, job.end).length} days)` : 'Blank — add days later'),
     existing.map((a) => h('option', { value: a.id }, `Copy days & times from ${users.find((u) => u.id === a.userId)?.name || a.userName}`)));
   const selfLog = h('input', { type: 'checkbox' });
   const ok = await modal(`Add crew to ${job.name}`, [
-    field('Person', user), h('div.grid2', field('Role', role), field(`Day rate (${job.currency})`, rate, 'Travel & dark days default to half')),
+    field('Person', user), h('div.grid2', field('Role', role), rate.el),
     field('Days', from), h('label.check', selfLog, 'Let them log their own start/finish times'),
   ], [{ label: 'Cancel' }, {
     label: 'Add to job', primary: true, run: async () => {
-      const u = free.find((x) => x.id === user.value); const r = num(rate.value);
+      const u = free.find((x) => x.id === user.value); const r = rate.value();
       let days;
       if (from.value) days = clone(existing.find((a) => a.id === from.value).days).map(({ date, type, start, finish, otOverride, notes }) => ({ date, type, start, finish, otOverride, notes }));
       else { const ds = dateRange(job.start, job.end); days = ds.map((d, i) => ({ date: d, type: i === 0 || i === ds.length - 1 ? 'Travel' : 'Live', start: '', finish: '' })); }
-      return newAssignment(job, u, { role: role.value.trim(), rate: r, crewCanEdit: selfLog.checked, days });
+      return newAssignment(job, u, { role: role.value.trim(), rate: r, basis: rate.basis(), crewCanEdit: selfLog.checked, days });
     },
   }]);
   if (ok) { toast('Crew added', 'ok'); route(); }
@@ -741,7 +757,7 @@ async function pageAssignment(main, id, tabArg) {
     const hm = (v) => (home() !== cur && r ? money(v * r, home()) : null);
     tilesBox.replaceChildren(h('div.tiles',
       tile('Total hours', fmtHours(t.minutes), `${t.daysWorked} days · ${t.travelDays} travel`),
-      tile('Day rates', money(t.base, cur), hm(t.base)),
+      tile(isHourly(A) ? `Hourly pay · ${t.paidHours} h` : 'Day rates', money(t.base, cur), hm(t.base)),
       tile('Overtime', money(t.ot, cur), `${money(t.otT1, cur)} + ${money(t.otT2, cur)}`),
       tile('Expenses', money(t.expenses, cur), t.discount ? `Discount −${money(t.discount, cur)}` : hm(t.expenses)),
       tile('Grand total', money(t.grand, cur), hm(t.grand) ? `${hm(t.grand)} · ${fxInfo(A, job).kind === 'live' ? 'live rate' : 'fixed rate'}` : null, 'hi'),
@@ -780,7 +796,7 @@ async function pageAssignment(main, id, tabArg) {
       const upd = () => {
         const c = dayCalc(A, d);
         hrs.textContent = c.minutes === null ? (d.start && !d.finish ? 'running' : '') : fmtHours(c.minutes);
-        pay.textContent = money(c.pay, cur);
+        pay.replaceChildren(money(c.pay, cur), isHourly(A) && c.paidHours ? h('div.sub-n', `${c.paidHours} h × ${money(c.rate, cur)}`) : '');
         ot.replaceChildren(c.ot ? h('span' + (c.otOverridden ? '.ovr' : ''), { title: c.otOverridden ? 'Set by hand' : '' }, String(c.ot)) : '');
         tr.classList.toggle('travel', d.type === 'Travel' || d.type === 'Dark');
         refreshFoot();
@@ -821,7 +837,8 @@ async function pageAssignment(main, id, tabArg) {
   function tabOt() {
     const { rules } = { rules: { ...defaultRules(), ...(A.rules || {}) } };
     const t = totals(A);
-    const hourly = (Number(A.dayRate) || 0) / (Number(rules.otBaseHours) || 10);
+    const hourly = otRates(A).hourly;
+    const hr = isHourly(A);
     const tb = h('tbody');
     for (const r of t.rows) {
       const d = r.day; const fl = A.otInvoiced[d.date] || {};
@@ -839,34 +856,58 @@ async function pageAssignment(main, id, tabArg) {
         h('p.hint', { style: { marginTop: '10px' } }, admin ? 'OT hours are worked out automatically. Type a number to override a day by hand (shown in amber); clear it to go back to automatic. The invoiced ticks are set when an invoice includes overtime.' : 'Overtime is worked out from your hours. Your admin can adjust it.')),
       h('div.grid2', { style: { marginTop: '16px', alignItems: 'start' } }, h('div.panel', h('div.panel-h', h('h3', 'Referencing')),
         kv([['OT first ' + rules.tier1Hours + 'hrs', money(hourly * rules.tier1Mult, cur) + ' /hr'], ['OT after ' + rules.tier1Hours + 'hrs', money(hourly * rules.tier2Mult, cur) + ' /hr'],
-          ['Days worked', t.daysWorked], ['Travel days', t.travelDays], ['Dark days', t.darkDays], ['Day rate', money(A.dayRate, cur)], ['OT starts after', rules.otThreshold + ' hrs'], ['Rounding', roundLabel(rules.otRounding)]]),
+          ['Days worked', t.daysWorked], ['Travel days', t.travelDays], ['Dark days', t.darkDays], hr ? ['Hourly rate', money(A.hourlyRate, cur) + ' /hr'] : ['Day rate', money(A.dayRate, cur)],
+          hr ? ['Paid hours (before OT)', String(t.paidHours)] : null, ['OT starts after', rules.otEnabled === false ? 'No overtime' : rules.otThreshold + ' hrs'], ['Rounding', roundLabel(rules.otRounding)]].filter(Boolean)),
         ), h('div.panel', h('div.panel-h', h('h3', 'Final rate calc')),
-        kv([['Day rates', money(t.base, cur)], ['Overtime', money(t.ot, cur)], ['Expenses', money(t.expenses, cur)], ['Discount', t.discount ? '−' + money(t.discount, cur) : money(0, cur)], ['Final total', h('span.strong', money(t.grand, cur))]])))));
+        kv([[hr ? 'Hourly pay' : 'Day rates', money(t.base, cur)], ['Overtime', money(t.ot, cur)], ['Expenses', money(t.expenses, cur)], ['Discount', t.discount ? '−' + money(t.discount, cur) : money(0, cur)], ['Final total', h('span.strong', money(t.grand, cur))]])))));
   }
   const roundLabel = (m) => ({ up: 'Every started hour', nearest: 'Nearest hour', half: 'Up to half hour', quarter: 'Up to quarter hour', exact: 'Exact minutes', down: 'Whole hours only' }[m] || 'Every started hour');
 
   // ── Rates tab
   function tabRates() {
     const ro = !admin;
+    const hr = isHourly(A);
     const R = { ...defaultRates(A.dayRate), ...(A.rates || {}) };
+    const HR = { ...defaultHourRates(A.hourlyRate), ...(A.hourRates || {}) };
     const rules = { ...defaultRules(), ...(A.rules || {}) };
-    if (admin) { A.rates = R; A.rules = rules; }
+    if (admin) { A.rates = R; A.rules = rules; if (hr) A.hourRates = HR; }
     const n = (obj, k, attrs = {}) => inp(obj[k], { type: 'number', step: '0.01', readonly: ro, ...attrs, oninput: (e) => { obj[k] = e.target.value === '' ? '' : num(e.target.value); setDirty(); renderTiles(); } });
     const dayRate = inp(A.dayRate, { type: 'number', step: '0.01', min: '0', readonly: ro, oninput: () => { A.dayRate = num(dayRate.value); setDirty(); renderTiles(); } });
-    const half = h('button.btn.sm', { disabled: ro, onclick: () => { const r = num(dayRate.value); A.rates = defaultRates(r); setDirty(); renderBody(); } }, 'Reset day-type rates from day rate');
+    const hourRate = inp(A.hourlyRate ?? '', { type: 'number', step: '0.01', min: '0', readonly: ro, placeholder: '0.00', oninput: () => { A.hourlyRate = num(hourRate.value); setDirty(); renderTiles(); } });
+    const half = h('button.btn.sm', { disabled: ro, onclick: () => { if (hr) A.hourRates = defaultHourRates(num(hourRate.value)); else A.rates = defaultRates(num(dayRate.value)); setDirty(); renderBody(); } }, hr ? 'Reset from hourly rate' : 'Reset day-type rates from day rate');
     const rounding = h('select.i', { disabled: ro, onchange: () => { rules.otRounding = rounding.value; setDirty(); renderTiles(); } },
       ['up', 'half', 'quarter', 'nearest', 'exact', 'down'].map((m) => h('option', { value: m, selected: rules.otRounding === m }, roundLabel(m))));
+    const hourRound = h('select.i', { disabled: ro, onchange: () => { rules.hourRounding = hourRound.value; setDirty(); renderTiles(); } },
+      [['exact', 'Exact minutes'], ['quarter', 'Up to the next ¼ hour'], ['half', 'Up to the next ½ hour'], ['up', 'Every started hour'], ['nearest15', 'Nearest ¼ hour'], ['nearest', 'Nearest hour']]
+        .map(([v, l]) => h('option', { value: v, selected: (rules.hourRounding || 'exact') === v }, l)));
+    const otOn = h('input', { type: 'checkbox', checked: rules.otEnabled !== false, disabled: ro, onchange: (e) => { rules.otEnabled = e.target.checked; setDirty(); renderBody(); } });
+    const basis = h('div.seg', { role: 'group', 'aria-label': 'Pay by' },
+      [['day', 'Day rate'], ['hour', 'Hourly rate']].map(([v, l]) => h('button' + ((hr ? 'hour' : 'day') === v ? '.on' : ''), { type: 'button', disabled: ro, 'aria-pressed': String((hr ? 'hour' : 'day') === v),
+        onclick: () => {
+          if ((hr ? 'hour' : 'day') === v) return;
+          A.payBasis = v;
+          if (v === 'hour' && !(Number(A.hourlyRate) > 0)) A.hourlyRate = Math.round(((Number(A.dayRate) || 0) / (Number(rules.otBaseHours) || 10)) * 100) / 100;
+          if (v === 'hour' && !A.hourRates) A.hourRates = defaultHourRates(A.hourlyRate);
+          setDirty(); renderBody();
+        } }, l)));
     const homeSel = h('select.i', { disabled: ro, onchange: async () => { A.homeCurrency = homeSel.value; setDirty(); await tryLiveRate(cur, home()); renderBody(); } }, curOpts(home()));
     const role = inp(A.role, { readonly: ro, oninput: () => { A.role = role.value; setDirty(); } });
     const selfLog = h('input', { type: 'checkbox', checked: !!A.crewCanEdit, disabled: ro, onchange: (e) => { A.crewCanEdit = e.target.checked; setDirty(); } });
+    const otOnNow = rules.otEnabled !== false;
     body.replaceChildren(...[
-      h('div.panel', h('div.panel-h', h('h3', 'Pay')),
-        h('div.grid3', field('Role', role, 'Used in invoice line descriptions'), field(`Day rate (${cur})`, dayRate), field('Discount', n(A, 'discount'), 'Taken off the grand total'))),
-      h('div.panel', h('div.panel-h', h('h3', 'Rate per type of day'), admin ? half : null),
-        h('div.grid3', DAY_TYPES.map((t) => field(`${t} (${cur})`, n(R, t))))),
-      h('div.panel', h('div.panel-h', h('h3', 'Overtime rules')),
-        h('div.grid3', field('OT starts after (hrs)', n(rules, 'otThreshold')), field('Hourly base = day rate ÷', n(rules, 'otBaseHours'), 'e.g. 10 → €450 day = €45/hr'), field('Rounding', rounding),
-          field('First tier (hrs)', n(rules, 'tier1Hours')), field('First tier ×', n(rules, 'tier1Mult')), field('After tier ×', n(rules, 'tier2Mult')))),
+      h('div.panel', h('div.panel-h', h('h3', 'Pay'), h('span.spacer'), basis),
+        h('div.grid3', field('Role', role, 'Used in invoice line descriptions'),
+          hr ? field(`Hourly rate (${cur})`, hourRate, 'Each day pays its hours × this rate') : field(`Day rate (${cur})`, dayRate),
+          field('Discount', n(A, 'discount'), 'Taken off the grand total')),
+        hr ? h('div.grid3', { style: { marginTop: '12px' } }, field('Round paid hours', hourRound, 'Exact = to the minute')) : null),
+      h('div.panel', h('div.panel-h', h('h3', hr ? 'Hourly rate per type of day' : 'Rate per type of day'), admin ? half : null),
+        h('div.grid3', DAY_TYPES.map((t) => field(`${t} (${cur}${hr ? '/hr' : ''})`, hr ? n(HR, t) : n(R, t))))),
+      h('div.panel', h('div.panel-h', h('h3', 'Overtime rules'), h('span.spacer'), h('label.check', otOn, 'Pay overtime')),
+        otOnNow ? h('div.grid3', field('OT starts after (hrs)', n(rules, 'otThreshold'), hr ? 'Hours up to this are paid at the hourly rate' : null),
+          hr ? field('OT hourly base', inp(`${money(A.hourlyRate, cur)} /hr`, { readonly: true, tabindex: -1 }), 'Same as the hourly rate') : field('Hourly base = day rate ÷', n(rules, 'otBaseHours'), 'e.g. 10 → €450 day = €45/hr'),
+          field('OT rounding', rounding),
+          field('First tier (hrs)', n(rules, 'tier1Hours')), field('First tier ×', n(rules, 'tier1Mult')), field('After tier ×', n(rules, 'tier2Mult')))
+          : h('p.muted', { style: { margin: 0 } }, hr ? 'No overtime: every hour is paid at the hourly rate.' : 'No overtime: each day pays its day rate whatever the hours.')),
       currencyPanel(ro, homeSel),
       admin && !solo ? h('div.panel', h('label.check', selfLog, `Let ${owner?.name || 'this person'} log their own start and finish times`)) : null].filter(Boolean));
   }

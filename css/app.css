@@ -86,7 +86,7 @@ h3 { font-size: 15px; font-weight: 700; text-transform: uppercase; letter-spacin
 .btn svg { width: 15px; height: 15px; }
 
 /* forms */
-label.f { display: flex; flex-direction: column; gap: 5px; font: 600 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+label.f, div.f { display: flex; flex-direction: column; gap: 5px; font: 600 11px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
 input.i, select.i, textarea.i { width: 100%; padding: 8px 10px; border-radius: var(--r); border: 1px solid var(--line2); background: var(--bg2); color: var(--text); font: 15px var(--body); letter-spacing: 0; text-transform: none; }
 textarea.i { min-height: 90px; resize: vertical; line-height: 1.45; }
 input.i:focus, select.i:focus, textarea.i:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgba(46,98,180,.25); }
@@ -198,6 +198,12 @@ table.t a.rowlink:hover { color: #fff; text-decoration: underline; text-decorati
   h1 { font-size: 25px; }
   .tile .v { font-size: 22px; }
 }
+
+.rate-per { display: flex; gap: 8px; }
+.rate-per .i { flex: 1; min-width: 0; }
+.rate-per .per { flex: 0 0 auto; width: auto; }
+td .sub-n { font: 500 11px var(--mono); color: var(--dim); margin-top: 2px; }
+.i.ro { opacity: .8; }
 
 /* ── Today / clock (phone home screen) */
 .center { text-align: center; }

@@ -1,7 +1,7 @@
 /* Google Sheets export — builds a spreadsheet laid out and styled like the Dreamhack tracker
    (Main Time Sheet · Final Result Pre OT · OT Calc · FINAL MATH) with live formulas, and an
    invoice tab in the layout of the EFG invoice. Pure request builders + a small API client. */
-import { totals, DAY_TYPES, NO_OT_TYPES, CURRENCIES, parseTime, serialDate, defaultRules } from './calc.js';
+import { totals, DAY_TYPES, NO_OT_TYPES, CURRENCIES, parseTime, serialDate, defaultRules, isHourly, hourRateFor } from './calc.js';
 
 // ── palette taken from the example sheets
 const C = { frame: '#434343', cyan: '#4dd0e1', band: '#e0f7fa', travel: '#ff9900', purple: '#8989eb', lilac: '#e8e7fc',
@@ -97,6 +97,7 @@ export function buildTimesheetExport({ a, job, user, ids = [101, 102, 103, 104],
   const N = Math.max(days.length, 1);
   const R0 = 2, RL = R0 + N - 1; // first & last data row (0-based)
   const rules = { ...defaultRules(), ...(a.rules || {}) };
+  const hourly = isHourly(a), otOn = rules.otEnabled !== false;
   const sameCur = cur === home;
   const fxF = sameCur ? '1' : a.fxLive === false ? String(Number(a.fxRate) || 1) : `IFERROR(GOOGLEFINANCE("CURRENCY:${cur}${home}"),${Number(a.fxRate) || 1})`;
   const F = 'Oswald';
@@ -144,8 +145,11 @@ export function buildTimesheetExport({ a, job, user, ids = [101, 102, 103, 104],
   const rateR0 = 1, rateRL = rateR0 + DAY_TYPES.length - 1;
   DAY_TYPES.forEach((ty, i) => {
     fz.set(rateR0 + i, 8, { v: ty });
-    fz.set(rateR0 + i, 9, { v: Number(a.rates?.[ty] ?? (ty === 'Travel' || ty === 'Dark' ? a.dayRate / 2 : a.dayRate)) || 0, nf: money });
+    fz.set(rateR0 + i, 8, { v: hourly ? `${ty} (per hour)` : ty });
+    fz.set(rateR0 + i, 9, { v: hourly ? hourRateFor(a, ty) : Number(a.rates?.[ty] ?? (ty === 'Travel' || ty === 'Dark' ? a.dayRate / 2 : a.dayRate)) || 0, nf: money });
   });
+  const rateKey = (r) => (hourly ? `E${r}&" (per hour)"` : `E${r}`);
+  const roundH = (x) => ({ quarter: `CEILING(${x},0.25)`, half: `CEILING(${x},0.5)`, up: `CEILING(${x},1)`, nearest: `ROUND(${x},0)`, nearest15: `MROUND(${x},0.25)` }[rules.hourRounding] || `ROUND(${x},2)`);
   const rateRange = `$I$${rateR0 + 1}:$J$${rateRL + 1}`;
   days.forEach((d, i) => {
     const r = R0 + i, bg = band(i, d.type), mr = `${q(T.main)}!`;
@@ -154,7 +158,11 @@ export function buildTimesheetExport({ a, job, user, ids = [101, 102, 103, 104],
     fz.set(r, 3, { f: `=IF(${mr}D${r + 1}="","",${mr}D${r + 1})`, nf: TIME, bg, h: 'RIGHT' });
     fz.set(r, 4, { f: `=${mr}E${r + 1}`, bg });
     fz.set(r, 5, { f: `=${mr}F${r + 1}`, nf: DUR, bg });
-    fz.set(r, 6, { f: `=IFERROR(VLOOKUP(E${r + 1},${rateRange},2,FALSE),0)`, nf: money, bg });
+    if (hourly) {
+      const hrs = `ROUND(F${r + 1}*24,4)`;
+      const paid = otOn && !NO_OT_TYPES.includes(d.type) ? `MIN(${hrs},${Number(rules.otThreshold)})` : hrs;
+      fz.set(r, 6, { f: `=IF(F${r + 1}="",0,ROUND(${roundH(paid)}*IFERROR(VLOOKUP(${rateKey(r + 1)},${rateRange},2,FALSE),0),2))`, nf: money, bg });
+    } else fz.set(r, 6, { f: `=IFERROR(VLOOKUP(${rateKey(r + 1)},${rateRange},2,FALSE),0)`, nf: money, bg });
   });
   const fBase = RL + 1, fGrand = RL + 2;
   fz.set(fBase, 5, { v: 'Total Base Rate:', size: 11 });
@@ -222,9 +230,9 @@ export function buildTimesheetExport({ a, job, user, ids = [101, 102, 103, 104],
     ['worked', 'Days Worked', `=COUNTA(${q(T.main)}!E${R0 + 1}:E${RL + 1})`],
     ['travel', 'Travel Days', `=COUNTIF(${q(T.main)}!E${R0 + 1}:E${RL + 1},"Travel")`],
     ['dark', 'Dark Days', `=COUNTIF(${q(T.main)}!E${R0 + 1}:E${RL + 1},"Dark")`],
-    ['rate', 'Day Rate', Number(a.dayRate) || 0, money],
+    hourly ? ['rate', 'Hourly Rate', Number(a.hourlyRate) || 0, money] : ['rate', 'Day Rate', Number(a.dayRate) || 0, money],
     ['th', 'OT starts after (hrs)', Number(rules.otThreshold)],
-    ['base', 'OT hourly base (hrs)', Number(rules.otBaseHours)],
+    hourly ? ['base', 'Hourly rate ÷', 1] : ['base', 'OT hourly base (hrs)', Number(rules.otBaseHours)],
     ['t1h', 'First tier (hrs)', t1h],
     ['m1', 'First tier multiplier', Number(rules.tier1Mult)],
     ['m2', 'After tier multiplier', Number(rules.tier2Mult)],
@@ -249,7 +257,7 @@ export function buildTimesheetExport({ a, job, user, ids = [101, 102, 103, 104],
     o.set(r, 3, { f: `=IF(${mr}D${n}="","",${mr}D${n})`, nf: TIME, bg, h: 'RIGHT' });
     o.set(r, 4, { f: `=${mr}F${n}`, nf: { type: 'TIME', pattern: '[h]:mm' }, bg });
     const ov = d.otOverride !== undefined && d.otOverride !== null && d.otOverride !== '';
-    if (NO_OT_TYPES.includes(d.type)) o.set(r, 5, { v: 0, bg, h: 'CENTER' });
+    if (!otOn || NO_OT_TYPES.includes(d.type)) o.set(r, 5, { v: 0, bg, h: 'CENTER' });
     else if (ov) o.set(r, 5, { v: Number(d.otOverride) || 0, bg, h: 'CENTER' });
     else o.set(r, 5, { f: `=IF(E${n}="",0,IF(ROUND(E${n}*24,4)<=${ref.th},0,${roundExpr(`ROUND(E${n}*24,4)-${ref.th}`)}))`, bg, h: 'CENTER' });
     o.set(r, 6, { f: `=MIN(F${n},${ref.t1h})*${ref.t1rate}`, nf: money, bg });
