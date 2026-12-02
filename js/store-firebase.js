@@ -142,6 +142,18 @@ export async function createFirebaseStore(config) {
       return j;
     },
 
+    /** Admin: live Jobs sheet via the admin helper (info | connect | sync | unlink). */
+    async jobsSheet(action, body, apiBase) {
+      if (!apiBase) throw new Error('The live jobs sheet needs the admin helper (adminApi in js/config.js).');
+      const idToken = await auth.currentUser.getIdToken();
+      let r;
+      try { r = await fetch(apiBase.replace(/\/+$/, '') + '/jobs-sheet-' + action, { method: 'POST', headers: { Authorization: `Bearer ${idToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }); }
+      catch (e) { throw new Error('Couldn\'t reach the admin helper.'); }
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 404 && j.error === 'Not found') throw new Error('The admin helper needs updating for the live jobs sheet — see worker/README.md.');
+      if (!r.ok) throw new Error(j.error || `Jobs sheet: error ${r.status}`);
+      return j;
+    },
     /** Owner only: add a new job's client, role and year to ablive.tech via the admin helper. */
     async websiteJob({ client, role, year }, apiBase) {
       if (!apiBase) throw new Error('Website updates need the admin helper (adminApi in js/config.js).');

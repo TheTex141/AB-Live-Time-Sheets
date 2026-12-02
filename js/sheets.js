@@ -431,6 +431,14 @@ async function gapi(tok, url, body) {
   if (!r.ok) throw new Error(j.error?.message || `Google API error ${r.status}`);
   return j;
 }
+/** Creates an empty "AB LIVE · Jobs" spreadsheet in the signed-in Google account and shares it (Editor) with the
+    admin helper's service account, so the helper can keep it up to date. Returns { id, url }. */
+export async function createLiveJobsSheet(clientId, shareWith) {
+  const tok = await getToken(clientId);
+  const ss = await gapi(tok, 'https://sheets.googleapis.com/v4/spreadsheets', { properties: { title: 'AB LIVE · Jobs (live)', locale: 'en_GB' }, sheets: [{ properties: { title: 'Jobs', gridProperties: { frozenRowCount: 1 } } }] });
+  await gapi(tok, `https://www.googleapis.com/drive/v3/files/${ss.spreadsheetId}/permissions?sendNotificationEmail=false`, { type: 'user', role: 'writer', emailAddress: shareWith });
+  return { id: ss.spreadsheetId, url: ss.spreadsheetUrl };
+}
 /** Creates the spreadsheet in the signed-in Google account and returns its URL. */
 export async function createGoogleSheet(clientId, build) {
   const tok = await getToken(clientId);

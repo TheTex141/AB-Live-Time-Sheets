@@ -8,6 +8,8 @@ This lets an admin press **Users → Reset login** to set a new temporary passwo
 
 A website can't change another person's password itself, so this small Worker does it. It holds a Google service account key that is limited to two things: managing sign-in accounts and editing the database. Before doing anything, it checks that the request comes from a signed-in **admin** of the timesheet site. It runs on Cloudflare's free plan.
 
+It also keeps the **live jobs sheet** up to date (Settings → Live jobs sheet): a Google Sheet listing every job with its client, role, dates, crew, days worked and total time. It's rewritten a few seconds after an admin changes a job or timesheet, and every 10 minutes by a **Cron trigger** (Worker → Settings → Triggers → Cron: `*/10 * * * *`) so crew hours show up too. The sheet must be shared with the service account as **Editor**; the **Create the jobs sheet** button does that for you. The Google Sheets API and Google Drive API must be enabled in the Google Cloud project.
+
 ## What it needs
 
 | Setting (Worker → Settings → Variables and Secrets) | Type | Value |

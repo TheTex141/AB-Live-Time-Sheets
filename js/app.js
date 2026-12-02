@@ -2,7 +2,7 @@
 import { CONFIG } from './config.js';
 import { DAY_TYPES, CURRENCIES, dayMinutes, totals, money, fmtHours, fmtDate, parseTime, fmtTime, dateRange, defaultRates, defaultRules, dayCalc } from './calc.js';
 import { createLocalStore } from './store-local.js';
-import { buildTimesheetExport, buildInvoiceExport, createGoogleSheet } from './sheets.js';
+import { buildTimesheetExport, buildInvoiceExport, createGoogleSheet, createLiveJobsSheet } from './sheets.js';
 import { draftInvoice, invoiceRecord, openInvoiceWindow } from './invoice.js';
 import { tryLiveRate, cachedRate } from './fx.js';
 import { openHoursReport } from './report.js';
@@ -92,6 +92,7 @@ async function boot() {
       S.store = await createFirebaseStore(CONFIG.firebase);
     } else S.store = createLocalStore();
     await S.store.init();
+    watchForSheetSync();
   } catch (e) {
     document.body.replaceChildren(h('div.login', h('div.box', h('div.panel', h('h2', 'Could not start'), h('p.err', friendly(e)), h('p.muted', 'Check js/config.js — see README.md.')))));
     return;
@@ -1354,6 +1355,51 @@ async function pageClients(main) {
 }
 
 // ───────────────────────────── admin: settings
+// ───────────────────────────── live jobs sheet: refresh soon after an admin changes jobs or timesheets
+let sheetTimer = null;
+function watchForSheetSync() {
+  for (const m of ['saveJob', 'deleteJob', 'saveAssignment', 'deleteAssignment']) {
+    const orig = S.store[m]; if (typeof orig !== 'function') continue;
+    S.store[m] = async function (...args) { const r = await orig.apply(this, args); queueSheetSync(); return r; };
+  }
+}
+function queueSheetSync() {
+  if (!isAdmin() || !S.settings?.jobsSheetId || !S.store.jobsSheet || !CONFIG.adminApi) return;
+  clearTimeout(sheetTimer);
+  sheetTimer = setTimeout(() => S.store.jobsSheet('sync', {}, CONFIG.adminApi).catch((e) => console.warn('Jobs sheet sync:', e.message)), 4000);
+}
+function sheetPanel() {
+  const id = S.settings?.jobsSheetId, live = S.store.mode !== 'demo' && !!S.store.jobsSheet;
+  const url = id ? `https://docs.google.com/spreadsheets/d/${id}/edit` : '';
+  const synced = S.settings?.jobsSheetSyncedAt ? new Date(S.settings.jobsSheetSyncedAt).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '';
+  const busy = (btn, fn) => async () => { btn.disabled = true; try { await fn(); } catch (e) { fail(e); } btn.disabled = false; };
+  const refresh = async () => { S.settings = await S.store.getSettings(); route(); };
+  const body = [h('p.muted', { style: { marginTop: 0 } }, 'A Google Sheet listing every job with its client, role, dates, crew, days worked and total time. It updates a few seconds after any change here, and every 10 minutes for hours logged by crew.')];
+  if (!live) body.push(h('p.muted', 'Not available in demo mode.'));
+  else if (id) {
+    const syncBtn = h('button.btn.primary', 'Update now'); syncBtn.onclick = busy(syncBtn, async () => { const r = await S.store.jobsSheet('sync', {}, CONFIG.adminApi); toast(`Jobs sheet updated (${r.jobs} jobs)`, 'ok'); await refresh(); });
+    const unlinkBtn = h('button.btn.ghost.danger', 'Stop updating'); unlinkBtn.onclick = busy(unlinkBtn, async () => { if (!(await confirmBox('Stop updating the jobs sheet? The sheet itself is kept in your Google Drive.', 'Stop', true))) return; await S.store.jobsSheet('unlink', {}, CONFIG.adminApi); toast('Jobs sheet unlinked'); await refresh(); });
+    body.push(h('p', 'Linked: ', h('a', { href: url, target: '_blank', rel: 'noopener' }, 'Open the jobs sheet ↗'), synced ? h('span.muted', ` · last updated ${synced}`) : null),
+      h('div.row', syncBtn, unlinkBtn));
+  } else {
+    const createBtn = h('button.btn.primary', 'Create the jobs sheet');
+    createBtn.onclick = busy(createBtn, async () => {
+      const { serviceEmail } = await S.store.jobsSheet('info', {}, CONFIG.adminApi);
+      const ss = await createLiveJobsSheet(CONFIG.googleClientId, serviceEmail);
+      const r = await S.store.jobsSheet('connect', { sheet: ss.id }, CONFIG.adminApi);
+      toast(`Jobs sheet created with ${r.jobs} jobs`, 'ok'); window.open(r.url || ss.url, '_blank', 'noopener'); await refresh();
+    });
+    const link = inp('', { placeholder: 'https://docs.google.com/spreadsheets/d/…' });
+    const useBtn = h('button.btn', 'Use this sheet');
+    const infoLine = h('span.hint', 'Share it with the admin helper as Editor first.');
+    useBtn.onclick = busy(useBtn, async () => { const r = await S.store.jobsSheet('connect', { sheet: link.value }, CONFIG.adminApi); toast(`Jobs sheet linked (${r.jobs} jobs)`, 'ok'); await refresh(); });
+    S.store.jobsSheet('info', {}, CONFIG.adminApi).then((r) => { infoLine.textContent = `Share it with ${r.serviceEmail} as Editor first. It gets a "Jobs" tab; other tabs are left alone.`; }).catch(() => {});
+    body.push(h('div.row', createBtn, h('span.muted', 'Makes it in your Google Drive and connects it.')),
+      h('details', { style: { marginTop: '12px' } }, h('summary', 'Or use a sheet you already have'), h('div.row', { style: { marginTop: '8px', alignItems: 'flex-end' } }, h('label.f', { style: { flex: 1 } }, 'Google Sheet link', link, infoLine), useBtn)));
+  }
+  return h('div.panel', h('div.panel-h', h('h3', 'Live jobs sheet')), ...body);
+}
+
 async function pageSettings(main) {
   const st = clone(S.settings) || {};
   const rules = { ...defaultRules(), ...(st.defaultRules || {}) };
@@ -1364,6 +1410,7 @@ async function pageSettings(main) {
     h('div.panel', h('div.panel-h', h('h3', 'Branding')), h('div.grid2', field('Company name', f.company, 'Ending in LIVE gives you the red LIVE tag'), field('Tagline', f.tagline))),
     h('div.panel', h('div.panel-h', h('h3', 'Defaults for new crew bookings')), h('div.grid3', field('Day rate', f.rate), field('Convert to currency', f.home), field('Default exchange rate', f.fx)),
       h('div.grid3', { style: { marginTop: '14px' } }, field('OT starts after (hrs)', r.otThreshold), field('Hourly base ÷', r.otBaseHours), field('Rounding', r.otRounding), field('First tier (hrs)', r.tier1Hours), field('First tier ×', r.tier1Mult), field('After tier ×', r.tier2Mult))),
+    sheetPanel(),
     h('div.panel', h('div.panel-h', h('h3', 'System')),
       h('p', 'Data store: ', h('span.strong', S.store.mode === 'demo' ? 'Demo (this browser only)' : 'Firebase (shared, live)')),
       h('p', 'Google Sheets export: ', h('span.strong', CONFIG.googleClientId ? 'Connected' : 'Not set up — see README')),
