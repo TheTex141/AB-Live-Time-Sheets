@@ -569,7 +569,22 @@ function installBanner() {
   if (isIos()) return h('div.banner.info.install-banner', h('div', h('b', 'Get the app. '), 'In Safari tap the Share button ', h('span.share-ic', { html: '<svg viewBox="0 0 24 24"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M6 11v9h12v-9"/></svg>' }), ' then ', h('b', 'Add to Home Screen'), '.'), h('div.row', close));
   return null;
 }
-const phoneHome = () => matchMedia('(max-width: 700px)').matches || matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+/** "app mode": phones, tablets (iPad etc., touch screens up to 1366px wide) and the installed app.
+    Opens on Today, shows the bottom tab bar and tucks the menu into a drawer. */
+const phoneHome = () => matchMedia('(max-width: 700px)').matches || isStandalone()
+  || (matchMedia('(pointer: coarse)').matches && matchMedia('(max-width: 1366px)').matches)
+  || (isIos() && navigator.maxTouchPoints > 1); // iPadOS can report a desktop browser
+let appMode = null;
+function syncAppMode() {
+  const m = phoneHome();
+  document.documentElement.classList.toggle('app', m);
+  const changed = appMode !== null && appMode !== m;
+  appMode = m;
+  return changed;
+}
+syncAppMode();
+let resizeT;
+addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (syncAppMode() && S.user && !S.dirty) route(); }, 200); });
 
 async function myWork() {
   const as = (await S.store.listAssignments({})).filter((a) => a.userId === S.user.id);
@@ -594,12 +609,12 @@ async function pageToday(main) {
   const others = items.filter((it) => !onToday(it) && OPEN_STATUSES.includes(it.job.status || 'planning'));
   const first = (S.user.name || '').split(' ')[0];
   head(main, { eyebrow: now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }), title: first ? `Hi ${first}` : 'Today' });
-  const ib = installBanner(); if (ib) main.append(ib);
+  const ib = installBanner(); // shown under the clock, so the button is always first on screen
 
   // ── the clock panel
   const timer = h('div.clock-timer');
   const status = h('div.clock-status');
-  const panel = h('div.panel.clock');
+  const panel = h('div.panel.clock' + (open ? '.running' : ''));
   let pick = todays[0] || null;
   const canLog = (it) => canManage() || it.a.crewCanEdit;
 
@@ -675,7 +690,10 @@ async function pageToday(main) {
     } else if (canManage()) panel.append(h('button.btn.primary', { onclick: () => (isSolo() ? editJob() : go('#/jobs')) }, isSolo() ? '+ New job' : 'Go to jobs'));
     else panel.append(h('div.muted.small.center', 'When your admin adds you to a job it shows up here.'));
   }
-  main.append(panel);
+  const wrap = h('div.today'), colA = h('div.today-a'), colB = h('div.today-b');
+  wrap.append(colA, colB); main.append(wrap);
+  colA.append(panel);
+  if (ib) colA.append(ib);
   tick();
 
   // ── numbers
@@ -686,7 +704,7 @@ async function pageToday(main) {
   const weekMins = week.map(minsOn);
   const cur = items.map((it) => [it.job.currency || 'EUR', it.t.remaining]);
   const focus = open || (todays.length ? { ...pick } : null);
-  main.append(h('div.tiles.today-tiles',
+  colB.append(h('div.tiles.today-tiles',
     tile('Today', fmtHours(minsOn(today)), open ? 'running' : null),
     tile('This week', fmtHours(weekMins.reduce((x, y) => x + y, 0)), `${weekMins.filter(Boolean).length} day${weekMins.filter(Boolean).length === 1 ? '' : 's'}`),
     focus ? tile('This job', money(focus.t.grand, focus.job.currency), `${fmtHours(focus.t.minutes)} logged`) : tile('Jobs', items.length),
@@ -694,7 +712,7 @@ async function pageToday(main) {
 
   // ── week bars
   const max = Math.max(600, ...weekMins);
-  main.append(h('div.panel', h('div.panel-h', h('h3', 'This week')),
+  colB.append(h('div.panel', h('div.panel-h', h('h3', 'This week')),
     h('div.weekbars', week.map((d, i) => h('div.wb' + (d === today ? '.on' : ''),
       h('div.wb-v', weekMins[i] ? fmtHours(weekMins[i]) : ''),
       h('div.wb-bar', h('i', { style: { height: `${Math.round((weekMins[i] / max) * 100)}%` } }), h('b', { style: { bottom: `${Math.round((600 / max) * 100)}%` }, title: 'Overtime starts after 10 hours' })),
@@ -703,7 +721,7 @@ async function pageToday(main) {
   // ── jobs
   const rank = (it) => (open && it === open) || onToday(it) ? 0 : (it.job.start || '') >= today ? 1 : 2;
   const list = items.slice().sort((x, y) => rank(x) - rank(y) || (rank(x) === 2 ? String(y.job.start).localeCompare(String(x.job.start)) : String(x.job.start).localeCompare(String(y.job.start)))).slice(0, 8);
-  if (list.length) main.append(h('div.panel', h('div.panel-h', h('h3', 'Your jobs'), h('span.spacer'), h('a.btn.sm.ghost', { href: canManage() ? '#/jobs' : '#/mine' }, 'All')),
+  if (list.length) colB.append(h('div.panel', h('div.panel-h', h('h3', 'Your jobs'), h('span.spacer'), h('a.btn.sm.ghost', { href: canManage() ? '#/jobs' : '#/mine' }, 'All')),
     h('div.joblist', list.map((it) => h('a.jl', { href: `#/a/${encodeURIComponent(it.a.id)}` },
       h('div.jl-main', h('div.jl-t', it.job.name), h('div.jl-m', [it.job.start && `${fmtDate(it.job.start, 'short')} → ${fmtDate(it.job.end, 'short')}`, it.job.location].filter(Boolean).join(' · '))),
       h('div.jl-side', onToday(it) ? h('span.chip.live', 'Today') : statusChip(it.job.status), h('div.jl-v', money(it.t.grand, it.job.currency)), h('div.jl-m', `${fmtHours(it.t.minutes)} h`)))))));
@@ -711,7 +729,7 @@ async function pageToday(main) {
   // ── recent days
   const recent = items.flatMap((it) => (it.a.days || []).filter((d) => d.start && d.date <= today).map((d) => ({ it, d, c: dayCalc(it.a, d) })))
     .sort((x, y) => (x.d.date < y.d.date ? 1 : -1)).slice(0, 6);
-  if (recent.length) main.append(h('div.panel', h('div.panel-h', h('h3', 'Recent shifts')),
+  if (recent.length) colB.append(h('div.panel', h('div.panel-h', h('h3', 'Recent shifts')),
     h('div.joblist', recent.map(({ it, d, c }) => h('a.jl', { href: `#/a/${encodeURIComponent(it.a.id)}` },
       h('div.jl-main', h('div.jl-t', fmtDate(d.date, 'short')), h('div.jl-m', `${it.job.name} · ${d.type || ''}`)),
       h('div.jl-side', h('div.jl-v.mono', d.finish ? `${d.start}–${d.finish}` : `${d.start}–…`), h('div.jl-m', `${c.minutes !== null ? fmtHours(c.minutes) : 'running'}${c.ot ? ` · ${c.ot} OT` : ''}`)))))));
