@@ -593,17 +593,40 @@ async function myWork() {
   return as.filter((a) => jobs[a.jobId]).map((a) => ({ a, job: jobs[a.jobId], t: totals(a) }));
 }
 
+/** When the open shift started, in ms. Follows the start time saved on the timesheet, so editing it
+    after clocking in moves the timer. Uses the exact clock-in moment (for the seconds) only while the
+    saved start still matches it. */
+function shiftStartMs(d) {
+  if (!d?.start) return d?.clockIn || Date.now();
+  const [hh, mm] = d.start.split(':').map(Number);
+  const t = new Date(d.date + 'T12:00:00'); t.setHours(hh || 0, mm || 0, 0, 0);
+  if (d.clockIn) { const c = new Date(d.clockIn); if (localDay(c) === d.date && hhmm(c) === d.start) return d.clockIn; }
+  return t.getTime();
+}
+
 /** a shift that's been clocked in but not out (today, or yesterday for overnight work) */
 function findOpenShift(items) {
-  const today = localDay(), yest = shiftDay(today, -1);
+  const today = localDay(), yest = shiftDay(today, -1), now = Date.now();
+  // clocked in with the button (today, or yesterday for overnight work)
   for (const it of items) for (const d of it.a.days || []) if (d.clockIn && d.start && !d.finish && (d.date === today || d.date === yest)) return { ...it, day: d };
+  // a start time saved on today's row with no finish counts as clocked in once that time arrives
+  for (const it of items) for (const d of it.a.days || []) if (d.date === today && d.start && !d.finish && shiftStartMs(d) <= now) return { ...it, day: d, auto: true };
   return null;
+}
+
+/** today's row with a start time later today and no finish (it clocks in on its own at that time) */
+function findPendingShift(items) {
+  const today = localDay(), now = Date.now();
+  let best = null;
+  for (const it of items) for (const d of it.a.days || []) if (d.date === today && d.start && !d.finish && shiftStartMs(d) > now && (!best || shiftStartMs(d) < shiftStartMs(best.day))) best = { ...it, day: d };
+  return best;
 }
 
 async function pageToday(main) {
   const items = await myWork();
   const now = new Date(), today = localDay(now);
   const open = findOpenShift(items);
+  const pending = open ? null : findPendingShift(items);
   const onToday = (it) => (it.job.start && it.job.end && it.job.start <= today && today <= it.job.end) || (it.a.days || []).some((d) => d.date === today);
   const todays = items.filter(onToday);
   const others = items.filter((it) => !onToday(it) && OPEN_STATUSES.includes(it.job.status || 'planning'));
@@ -621,12 +644,25 @@ async function pageToday(main) {
   const tick = () => {
     if (!timer.isConnected) { clearInterval(iv); return; }
     if (open) {
-      const ms = Date.now() - open.day.clockIn;
+      const ms = Date.now() - shiftStartMs(open.day);
       const m = Math.max(0, Math.floor(ms / 60000)), sec = Math.max(0, Math.floor(ms / 1000) % 60);
       timer.textContent = `${Math.floor(m / 60)}:${pad2(m % 60)}:${pad2(sec)}`;
     } else timer.textContent = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
   };
   const iv = setInterval(tick, 1000);
+  // every 30s, look for changes made elsewhere (the timesheet page, an admin, another device) to the
+  // shift rows Today depends on, and refresh if the start/finish times moved
+  const sig = (list) => list.map((it) => (it.a.days || []).filter((d) => d.date === today || d.date === shiftDay(today, -1)).map((d) => `${it.a.id}|${d.date}|${d.start}|${d.finish}`).join(',')).join(';');
+  const watched = items.filter((it) => (open && it.a.id === open.a.id) || onToday(it));
+  const before = sig(watched);
+  const poll = setInterval(async () => {
+    if (!timer.isConnected) { clearInterval(poll); return; }
+    if (document.visibilityState !== 'visible' || S.dirty || document.querySelector('.modal-bg')) return;
+    try {
+      const fresh = (await Promise.all(watched.map((it) => S.store.getAssignment(it.a.id)))).map((a, i) => ({ a: a || watched[i].a }));
+      if (timer.isConnected && sig(fresh) !== before) route();
+    } catch (e) { /* offline: try again next time */ }
+  }, 30000);
 
   async function save(it, mutate) {
     const fresh = clone(await S.store.getAssignment(it.a.id) || it.a);
@@ -670,11 +706,18 @@ async function pageToday(main) {
   };
   if (open) {
     status.append(h('span.chip.live', 'Clocked in'), h('span', ` since ${open.day.start}`));
+    if (open.auto) status.append(h('span.muted', '· from the start time on your timesheet'));
     panel.append(status, h('div.clock-job', open.job.name), h('div.muted.small', [open.a.role, open.day.type, open.day.date !== today ? 'started yesterday' : ''].filter(Boolean).join(' · ')), timer, btn);
     btn.onclick = clockOut;
+    if (!canLog(open)) { btn.disabled = true; panel.append(h('div.banner', 'Your admin fills in your times on this job, so they\'ll add your finish time.')); }
   } else if (todays.length) {
     renderChoices();
-    status.append(h('span.chip.dim', 'Not clocked in'));
+    if (pending) {
+      pick = todays.find((it) => it.a.id === pending.a.id) || pick; renderChoices();
+      status.append(h('span.chip.dim', `Starts at ${pending.day.start}`), h('span.muted', '· clocks in automatically'));
+      const wait = shiftStartMs(pending.day) - Date.now() + 500;
+      if (wait < 24 * 3600e3) setTimeout(() => { if (timer.isConnected && !S.dirty && !document.querySelector('.modal-bg')) route(); }, wait);
+    } else status.append(h('span.chip.dim', 'Not clocked in'));
     const done = todays.map((it) => (it.a.days || []).find((d) => d.date === today && d.start && d.finish)).find(Boolean);
     panel.append(status, todays.length === 1 ? h('div.clock-job', todays[0].job.name) : h('div.clock-job', 'Which job?'), choices, timer, btn,
       done ? h('div.muted.small.center', `Today so far: ${done.start}–${done.finish} (${fmtHours(dayMinutes(done))})`) : '');
@@ -699,7 +742,7 @@ async function pageToday(main) {
   // ── numbers
   const weekStart = shiftDay(today, -((now.getDay() + 6) % 7));
   const week = Array.from({ length: 7 }, (_, i) => shiftDay(weekStart, i));
-  const live = open ? Math.floor((Date.now() - open.day.clockIn) / 60000) : 0;
+  const live = open ? Math.max(0, Math.floor((Date.now() - shiftStartMs(open.day)) / 60000)) : 0;
   const minsOn = (date) => items.reduce((acc, it) => acc + (it.a.days || []).filter((d) => d.date === date).reduce((m, d) => m + (dayMinutes(d) || 0), 0), 0) + (open && open.day.date === date ? live : 0);
   const weekMins = week.map(minsOn);
   const cur = items.map((it) => [it.job.currency || 'EUR', it.t.remaining]);
