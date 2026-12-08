@@ -205,6 +205,9 @@ table.t a.rowlink:hover { color: #fff; text-decoration: underline; text-decorati
 td .sub-n { font: 500 11px var(--mono); color: var(--dim); margin-top: 2px; }
 .i.ro { opacity: .8; }
 
+.archive-link { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; padding: 14px 16px; border: 1px dashed var(--line2); border-radius: 12px; color: var(--muted); font: 600 13px var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+.archive-link:hover { color: var(--text); border-color: var(--accent); }
+
 /* ── Today / clock (the app's home screen). Sizes are fluid: they scale with the screen's
    width AND height, so the button fits an iPhone SE, a Pro Max, landscape, and an iPad. */
 :root { --clock: clamp(148px, min(54vw, 36dvh), 264px); }

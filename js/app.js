@@ -129,6 +129,7 @@ async function route() {
     else if (p === 'today') await pageToday(main);
     else if (p === 'jobs' && canManage()) await pageDashboard(main);
     else if (p === 'mine') await pageMyJobs(main);
+    else if (p === 'archive') await (canManage() ? pageDashboard(main, { archive: true }) : pageMyJobs(main, { archive: true }));
     else if (p === 'job' && parts[1] && canManage()) await pageJob(main, parts[1]);
     else if (p === 'a' && parts[1]) await pageAssignment(main, decodeURIComponent(parts[1]), parts[2]);
     else if (p === 'users' && isAdmin()) await pageUsers(main);
@@ -146,9 +147,9 @@ function shell(active) {
   const link = (href, label, key) => h('a' + (active === key ? '.on' : ''), { href }, label);
   const nav = h('nav.nav',
     link('#/today', 'Today', 'today'),
-    isAdmin() ? [link('#/jobs', 'Jobs', phoneHome() ? 'jobs' : ''), link('#/mine', 'My timesheets', 'mine'), link('#/invoices', 'Invoices', 'invoices'), h('div.sec', 'Admin'), link('#/users', 'Users', 'users'), link('#/clients', 'Clients', 'clients'), link('#/settings', 'Settings', 'settings')]
-      : isSolo() ? [link('#/jobs', 'My jobs', phoneHome() ? 'jobs' : ''), link('#/invoices', 'Invoices', 'invoices'), link('#/clients', 'Clients', 'clients')]
-      : [link('#/mine', 'My jobs', phoneHome() ? 'mine' : ''), link('#/invoices', 'Invoices', 'invoices')],
+    isAdmin() ? [link('#/jobs', 'Jobs', phoneHome() ? 'jobs' : ''), link('#/archive', 'Archive', 'archive'), link('#/mine', 'My timesheets', 'mine'), link('#/invoices', 'Invoices', 'invoices'), h('div.sec', 'Admin'), link('#/users', 'Users', 'users'), link('#/clients', 'Clients', 'clients'), link('#/settings', 'Settings', 'settings')]
+      : isSolo() ? [link('#/jobs', 'My jobs', phoneHome() ? 'jobs' : ''), link('#/archive', 'Archive', 'archive'), link('#/invoices', 'Invoices', 'invoices'), link('#/clients', 'Clients', 'clients')]
+      : [link('#/mine', 'My jobs', phoneHome() ? 'mine' : ''), link('#/archive', 'Archive', 'archive'), link('#/invoices', 'Invoices', 'invoices')],
     h('div.sec', 'Account'), link('#/profile', 'My profile & invoicing', 'profile'));
   const sh = h('div.shell',
     h('aside.side', h('a', { href: '#/' }, wordmark('.sm')), nav,
@@ -164,7 +165,7 @@ function shell(active) {
     inv: '<svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6z"/><path d="M9 10h6M9 14h6M9 18h4"/></svg>',
     more: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
   };
-  const job = ['jobs', 'mine', 'job', 'a'].includes(active) || (active === '' && !phoneHome());
+  const job = ['jobs', 'mine', 'job', 'a', 'archive'].includes(active) || (active === '' && !phoneHome());
   sh.append(h('nav.tabbar',
     tab('#/today', 'Today', I.clock, active === 'today'),
     tab(jobsHref, 'Jobs', I.jobs, job),
@@ -305,12 +306,21 @@ function sumByCur(list) {
 }
 
 // ───────────────────────────── admin: jobs dashboard
-async function pageDashboard(main) {
-  const [jobs, as] = await Promise.all([S.store.listJobs(), S.store.listAssignments({})]);
+/** jobs marked Paid live on the Archive page instead of the main lists */
+const isArchived = (j) => j?.status === 'paid';
+const archiveLink = (n) => n ? h('a.archive-link', { href: '#/archive' }, h('span', `Archive · ${n} paid job${n === 1 ? '' : 's'}`), h('span.mono', '→')) : null;
+
+async function pageDashboard(main, { archive = false } = {}) {
+  const [allJobs, allAs] = await Promise.all([S.store.listJobs(), S.store.listAssignments({})]);
+  const jobs = allJobs.filter((j) => isArchived(j) === archive);
+  const archivedCount = archive ? 0 : allJobs.length - jobs.length;
+  const keep = new Set(jobs.map((j) => j.id));
+  const as = allAs.filter((a) => keep.has(a.jobId));
   const byJob = {}; as.forEach((a) => (byJob[a.jobId] = byJob[a.jobId] || []).push(a));
   const allT = as.map((a) => [a, totals(a), jobs.find((j) => j.id === a.jobId)]);
   const solo = isSolo();
-  head(main, solo ? { eyebrow: S.user.name, title: 'My jobs', sub: 'Your own jobs, timesheets and invoices. Private to you — nobody else can see them.', actions: [h('button.btn.primary', { onclick: () => editJob() }, '+ New job')] }
+  if (archive) head(main, { eyebrow: solo ? S.user.name : 'Admin', title: 'Archive', sub: 'Jobs marked Paid. To bring one back, open it and change its status.' });
+  else head(main, solo ? { eyebrow: S.user.name, title: 'My jobs', sub: 'Your own jobs, timesheets and invoices. Private to you — nobody else can see them.', actions: [h('button.btn.primary', { onclick: () => editJob() }, '+ New job')] }
     : { eyebrow: 'Admin', title: 'Jobs', sub: 'Every job, its crew and where the money is.', actions: [h('button.btn.primary', { onclick: () => editJob() }, '+ New job')] });
   main.append(h('div.tiles',
     tile('Jobs', jobs.length, `${jobs.filter((j) => j.status === 'live').length} live`),
@@ -319,7 +329,11 @@ async function pageDashboard(main) {
     tile('Still to invoice', sumByCur(allT.map(([, t, j]) => [j?.currency || 'EUR', t.toInvoice])), null, 'warn'),
     tile('Unpaid', sumByCur(allT.map(([, t, j]) => [j?.currency || 'EUR', t.remaining])), null, 'hi')));
   fillApprox(main, S.settings.homeCurrency || 'GBP', [allT.map(([, t, j]) => [j?.currency || 'EUR', t.grand]), allT.map(([, t, j]) => [j?.currency || 'EUR', t.toInvoice]), allT.map(([, t, j]) => [j?.currency || 'EUR', t.remaining])], solo ? 1 : 2);
-  if (!jobs.length) { main.append(h('div.panel', h('div.empty.big', solo ? 'No jobs yet. Create one, then fill in your days.' : 'No jobs yet. Create one, add crew, then fill in their days.'))); return; }
+  if (!jobs.length) {
+    main.append(h('div.panel', h('div.empty.big', archive ? 'Nothing archived yet. Jobs move here when their status is set to Paid.' : archivedCount ? 'No open jobs. Paid jobs are in the Archive.' : solo ? 'No jobs yet. Create one, then fill in your days.' : 'No jobs yet. Create one, add crew, then fill in their days.')));
+    if (archiveLink(archivedCount)) main.append(archiveLink(archivedCount));
+    return;
+  }
   const order = { live: 0, planning: 1, wrapped: 2, invoiced: 3, paid: 4 };
   jobs.sort((x, y) => (order[x.status] ?? 9) - (order[y.status] ?? 9) || String(y.start || '').localeCompare(String(x.start || '')));
   main.append(h('div.cards', jobs.map((j) => {
@@ -331,6 +345,7 @@ async function pageDashboard(main) {
       h('div.m', [j.billTo?.name, j.location, j.start && `${fmtDate(j.start, 'short')} → ${fmtDate(j.end, 'short')}`].filter(Boolean).join(' · ')),
       h('div.stats', solo ? stat('Hours', fmtHours(s('minutes'))) : stat('Crew', list.length), stat('Value', money(s('grand'), j.currency)), stat('Unpaid', money(s('remaining'), j.currency))));
   })));
+  if (archiveLink(archivedCount)) main.append(archiveLink(archivedCount));
 }
 /** after render: write converted totals under tiles starting at index `from` (doesn't block the page) */
 function fillApprox(main, home, lists, from) {
@@ -550,21 +565,29 @@ async function addCrew(job, existing, users) {
 }
 
 // ───────────────────────────── crew: my jobs
-async function pageMyJobs(main) {
-  const as = (await S.store.listAssignments({})).filter((a) => a.userId === S.user.id);
-  const jobs = {}; for (const a of as) { try { jobs[a.jobId] = jobs[a.jobId] || await S.store.getJob(a.jobId); } catch (e) { /* hidden */ } }
-  head(main, { eyebrow: S.user.name, title: isAdmin() ? 'My timesheets' : 'My jobs', sub: 'Your timesheets, overtime and invoices.' });
+async function pageMyJobs(main, { archive = false } = {}) {
+  const mineAll = (await S.store.listAssignments({})).filter((a) => a.userId === S.user.id);
+  const jobs = {}; for (const a of mineAll) { try { jobs[a.jobId] = jobs[a.jobId] || await S.store.getJob(a.jobId); } catch (e) { /* hidden */ } }
+  const as = mineAll.filter((a) => isArchived(jobs[a.jobId]) === archive);
+  const archivedCount = archive ? 0 : mineAll.length - as.length;
+  head(main, archive ? { eyebrow: S.user.name, title: 'Archive', sub: 'Your jobs that have been marked Paid.' }
+    : { eyebrow: S.user.name, title: isAdmin() ? 'My timesheets' : 'My jobs', sub: 'Your timesheets, overtime and invoices.' });
   const ts = as.map((a) => [a, totals(a), jobs[a.jobId]]);
   main.append(h('div.tiles', tile('Jobs', as.length), tile('Earned', sumByCur(ts.map(([, t, j]) => [j?.currency || 'EUR', t.grand]))),
     tile('To invoice', sumByCur(ts.map(([, t, j]) => [j?.currency || 'EUR', t.toInvoice])), null, 'warn'), tile('Unpaid', sumByCur(ts.map(([, t, j]) => [j?.currency || 'EUR', t.remaining])), null, 'hi')));
   fillApprox(main, S.user.billing?.homeCurrency || S.settings.homeCurrency || 'GBP', [ts.map(([, t, j]) => [j?.currency || 'EUR', t.grand]), ts.map(([, t, j]) => [j?.currency || 'EUR', t.toInvoice]), ts.map(([, t, j]) => [j?.currency || 'EUR', t.remaining])], 1);
-  if (!as.length) { main.append(h('div.panel', h('div.empty.big', 'You haven\'t been put on any jobs yet.'))); return; }
+  if (!as.length) {
+    main.append(h('div.panel', h('div.empty.big', archive ? 'Nothing archived yet. Jobs move here once they\'re marked Paid.' : archivedCount ? 'No open jobs. Paid jobs are in the Archive.' : 'You haven\'t been put on any jobs yet.')));
+    if (archiveLink(archivedCount)) main.append(archiveLink(archivedCount));
+    return;
+  }
   ts.sort((x, y) => String(y[2]?.start || '').localeCompare(String(x[2]?.start || '')));
   main.append(h('div.cards', ts.map(([a, t, j]) => h('a.card', { href: `#/a/${encodeURIComponent(a.id)}` },
     h('div.row', statusChip(j?.status), h('span.spacer'), h('span.mono.muted', a.role || '')),
     h('div.t', { style: { marginTop: '10px' } }, j?.name || 'Job'),
     h('div.m', [j?.location, j?.start && `${fmtDate(j.start, 'short')} → ${fmtDate(j.end, 'short')}`].filter(Boolean).join(' · ')),
     h('div.stats', stat('Hours', fmtHours(t.minutes)), stat('Total', money(t.grand, j?.currency)), stat('Unpaid', money(t.remaining, j?.currency)))))));
+  if (archiveLink(archivedCount)) main.append(archiveLink(archivedCount));
 }
 
 
@@ -783,7 +806,7 @@ async function pageToday(main) {
 
   // ── jobs
   const rank = (it) => (open && it === open) || onToday(it) ? 0 : (it.job.start || '') >= today ? 1 : 2;
-  const list = items.slice().sort((x, y) => rank(x) - rank(y) || (rank(x) === 2 ? String(y.job.start).localeCompare(String(x.job.start)) : String(x.job.start).localeCompare(String(y.job.start)))).slice(0, 8);
+  const list = items.filter((it) => !isArchived(it.job) || it === open).sort((x, y) => rank(x) - rank(y) || (rank(x) === 2 ? String(y.job.start).localeCompare(String(x.job.start)) : String(x.job.start).localeCompare(String(y.job.start)))).slice(0, 8);
   if (list.length) colB.append(h('div.panel', h('div.panel-h', h('h3', 'Your jobs'), h('span.spacer'), h('a.btn.sm.ghost', { href: canManage() ? '#/jobs' : '#/mine' }, 'All')),
     h('div.joblist', list.map((it) => h('a.jl', { href: `#/a/${encodeURIComponent(it.a.id)}` },
       h('div.jl-main', h('div.jl-t', it.job.name), h('div.jl-m', [it.job.start && `${fmtDate(it.job.start, 'short')} → ${fmtDate(it.job.end, 'short')}`, it.job.location].filter(Boolean).join(' · '))),
