@@ -1,7 +1,7 @@
 /* AB LIVE Timesheets — service worker.
    Network first for the site's own files, so updates always arrive when online;
    falls back to the last copy when offline. Never touches Firebase, Google or other sites. */
-const CACHE = 'ablive-ts-v4';
+const CACHE = 'ablive-ts-v5';
 const SHELL = ['./', 'index.html', 'css/app.css', 'manifest.webmanifest', 'favicon.png', 'icons/icon-192.png', 'icons/apple-touch-icon.png',
   'js/app.js', 'js/config.js', 'js/calc.js', 'js/store-local.js', 'js/store-firebase.js', 'js/sheets.js', 'js/invoice.js', 'js/fx.js', 'js/report.js', 'js/importer.js'];
 
@@ -18,7 +18,8 @@ self.addEventListener('fetch', (e) => {
   if (url.origin !== self.location.origin) return; // Firebase, Google, fonts, exchange rates: straight to the network
   e.respondWith((async () => {
     try {
-      const res = await fetch(req, { cache: 'no-cache' });
+      // page loads can't be re-wrapped with options, so fetch them by URL; always revalidate with the server
+      const res = await fetch(req.mode === 'navigate' ? new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' }) : new Request(req, { cache: 'no-cache' }));
       if (res.ok && res.type === 'basic') { const c = await caches.open(CACHE); c.put(req, res.clone()); }
       return res;
     } catch (err) {
