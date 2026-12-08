@@ -469,12 +469,32 @@ async function pageJob(main, jobId) {
   main.append(h('div.tiles', tile('Crew', rows.length), tile('Hours logged', fmtHours(s('minutes'))), tile('Base pay', money(s('base'), cur)), tile('Overtime', money(s('ot'), cur)),
     tile('Total', money(s('grand'), cur), null, 'hi'), tile('Invoiced', money(s('invoiced'), cur)), tile('Paid', money(s('paid'), cur), null, 'good'), tile('Unpaid', money(s('remaining'), cur), null, 'warn')));
   main.append(h('div.panel', h('div.panel-h', h('h3', view === 'mine' ? 'My timesheet' : 'Crew timesheets')),
-    rows.length ? h('div.tbl-wrap', h('table.t', h('thead', h('tr', ['Crew', 'Role', 'Rate', 'Days', 'Hours', 'Base pay', 'OT', 'Total', 'Invoiced', 'Paid', 'Unpaid'].map((x, i) => h('th' + (i > 1 ? '.num' : ''), x)))),
+    rows.length ? h('div.tbl-wrap', h('table.t', h('thead', h('tr', ['Crew', 'Role', 'Rate', 'Days', 'Hours', 'Base pay', 'OT', 'Total', 'Invoiced', 'Paid', 'Unpaid', ''].map((x, i) => h('th' + (i > 1 ? '.num' : ''), x)))),
       h('tbody', rows.map(({ a, t, u }) => h('tr',
         h('td', h('a.rowlink', { href: `#/a/${encodeURIComponent(a.id)}` }, u?.name || a.userName || 'Unknown'), a.crewCanEdit ? h('span.chip.dim', { style: { marginLeft: '8px' } }, 'Self-logs') : null),
         h('td', a.role || ''), h('td.num', rateLabel(a, cur)), h('td.num', t.daysWorked), h('td.num', fmtHours(t.minutes)), h('td.num', money(t.base, cur)), h('td.num', money(t.ot, cur)),
-        h('td.num.strong', money(t.grand, cur)), h('td.num', money(t.invoiced, cur)), h('td.num.good-t', money(t.paid, cur)), h('td.num' + (t.remaining > 0 ? '.warn-t' : ''), money(t.remaining, cur)))))))
+        h('td.num.strong', money(t.grand, cur)), h('td.num', money(t.invoiced, cur)), h('td.num.good-t', money(t.paid, cur)), h('td.num' + (t.remaining > 0 ? '.warn-t' : ''), money(t.remaining, cur)),
+        h('td.num', h('button.btn.sm.ghost.danger', { title: `Remove ${u?.name || a.userName || 'them'} from this job`, onclick: async () => { if (await removeFromJob(job, a, u)) route(); } }, 'Remove')))))))
       : h('div.empty', view === 'mine' && allRows.length ? "You're not on this job's crew. Switch to \"All crew\" to see everyone, or use \"+ Add crew\" to add yourself." : 'Nobody on this job yet — use "+ Add crew".')));
+}
+
+/** Admin: take someone off a job (deletes their timesheet for it, with its invoices and payments). */
+async function removeFromJob(job, a, u) {
+  const name = u?.name || a.userName || 'this person';
+  const t = totals(a);
+  const facts = [
+    t.daysWorked ? `${t.daysWorked} day${t.daysWorked === 1 ? '' : 's'} with times (${fmtHours(t.minutes)} h)` : null,
+    (a.invoices || []).length ? `${a.invoices.length} invoice${a.invoices.length === 1 ? '' : 's'} (${money(t.invoiced, job.currency)})` : null,
+    (a.payments || []).length ? `${a.payments.length} payment${a.payments.length === 1 ? '' : 's'} (${money(t.paid, job.currency)})` : null,
+    (a.expenses || []).length ? `${a.expenses.length} expense${a.expenses.length === 1 ? '' : 's'}` : null,
+  ].filter(Boolean);
+  const msg = facts.length
+    ? `Remove ${name} from "${job.name}"? Their timesheet for this job is deleted with it: ${facts.join(', ')}. This can't be undone. To keep a record, export it to Google Sheets or make an hours report first.`
+    : `Remove ${name} from "${job.name}"? Their timesheet for this job has nothing logged yet.`;
+  if (!(await confirmBox(msg, 'Remove', true))) return false;
+  try { await S.store.deleteAssignment(a.id); } catch (e) { fail(e); return false; }
+  toast(`${name} removed from ${job.name}`, 'ok');
+  return true;
 }
 
 /** create a timesheet for `u` on `job` (blank days across the job dates unless given); returns its id */
@@ -802,6 +822,7 @@ async function pageAssignment(main, id, tabArg) {
       h('button.btn', { onclick: exportSheet }, 'Export to Google Sheets'),
       h('button.btn', { onclick: hoursReport }, 'Hours report (PDF)'),
       h('button.btn.primary', { onclick: newInvoice }, 'Generate invoice'),
+      admin && !solo ? h('button.btn.ghost.danger', { onclick: async () => { if (await removeFromJob(job, saved, owner)) { S.dirty = false; go(`#/job/${job.id}`); } } }, 'Remove from job') : null,
       solo ? h('button.btn', { onclick: () => editJob(job) }, 'Edit job') : null,
       solo ? h('button.btn.ghost.danger', { onclick: async () => { if (await confirmBox(`Delete "${job.name}" with its timesheet and invoices? This can't be undone.`, 'Delete', true)) { S.dirty = false; await S.store.deleteJob(job.id); toast('Job deleted'); go('#/jobs'); } } }, 'Delete job') : null,
     ].filter(Boolean),
