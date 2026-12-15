@@ -420,7 +420,7 @@ async function editJob(job) {
   const f = {
     name: inp(j.name, { placeholder: 'e.g. Dreamhack Stockholm Winter 26' }), role: inp(j.role, { placeholder: 'Default crew role' }),
     status: h('select.i', ['planning', 'live', 'wrapped', 'invoiced', 'paid'].map((s) => h('option', { value: s, selected: s === j.status }, s[0].toUpperCase() + s.slice(1)))),
-    currency: h('select.i', curOpts(j.currency)), start: inp(j.start, { type: 'date' }), end: inp(j.end, { type: 'date' }),
+    currency: h('select.i', curOpts(j.currency)), home: h('select.i', curOpts(j.homeCurrency || 'GBP')), start: inp(j.start, { type: 'date' }), end: inp(j.end, { type: 'date' }),
     location: inp(j.location), projectCode: inp(j.projectCode), po: inp(j.po),
     dayRate: rateField(j.currency || S.settings.defaultCurrency || 'EUR', num(S.settings.defaultDayRate) || 450),
     billName: inp(j.billTo?.name), billLines: h('textarea.i', { placeholder: 'Company reg. nr.\nStreet\nPostcode City\nCountry' }, j.billTo?.lines || ''),
@@ -432,7 +432,8 @@ async function editJob(job) {
   const id = await modal(job ? 'Edit job' : 'New job', [
     field('Job name', f.name), h('div.grid2', field(isSolo() ? 'Your role' : 'Default role', f.role), field('Status', f.status)),
     isSolo() && !job ? f.dayRate.el : null,
-    h('div.grid3', field('Start', f.start), field('End', f.end), field('Currency', f.currency)),
+    h('div.grid2', field('Start', f.start), field('End', f.end)),
+    h('div.grid2', field('Paid in', f.currency, 'The currency the client pays this job in'), field('Your currency', f.home, 'Totals are also shown converted into this, at live rates')),
     h('div.grid3', field('Location', f.location), field('Project code', f.projectCode, 'Shows on invoices'), field('PO number', f.po)),
     h('h3', { style: { marginTop: '6px' } }, 'Bill to'), pick, field('Client name', f.billName), field('Address & details', f.billLines),
     saveClient,
@@ -441,13 +442,21 @@ async function editJob(job) {
     label: job ? 'Save' : 'Create job', primary: true, run: async () => {
       if (!f.name.value.trim()) throw new Error('Give the job a name');
       if (f.start.value && f.end.value && f.end.value < f.start.value) throw new Error('End date is before start date');
-      Object.assign(j, { name: f.name.value.trim(), role: f.role.value.trim(), status: f.status.value, currency: f.currency.value, start: f.start.value, end: f.end.value,
+      const homeBefore = job ? (job.homeCurrency || 'GBP') : null;
+      Object.assign(j, { name: f.name.value.trim(), role: f.role.value.trim(), status: f.status.value, currency: f.currency.value, homeCurrency: f.home.value, start: f.start.value, end: f.end.value,
         location: f.location.value.trim(), projectCode: f.projectCode.value.trim(), po: f.po.value.trim(), billTo: { name: f.billName.value.trim(), lines: f.billLines.value.trim() } });
       if (saveClient.querySelector('input').checked && j.billTo.name) await S.store.saveClient({ name: j.billTo.name, lines: j.billTo.lines });
       const webJob = web ? web.value() : null;
       if (webJob && !webJob.client) throw new Error('Give the website client a name, or untick "Add to ablive.tech"');
       const jid = await S.store.saveJob(j);
       if (webJob) addToWebsite(webJob);
+      // currencies changed on an existing job: carry them through to its timesheets (live rate refetched)
+      if (job && (homeBefore !== j.homeCurrency || job.currency !== j.currency)) {
+        const as = await S.store.listAssignments({ jobId: job.id }).catch(() => []);
+        const rate = (await tryLiveRate(j.currency, j.homeCurrency))?.rate;
+        await Promise.all(as.filter((a) => isAdmin() || isSolo() || a.userId === S.user.id)
+          .map((a) => S.store.saveAssignment({ ...a, homeCurrency: j.homeCurrency, ...(a.fxLive !== false && rate ? { fxRate: rate } : {}) })));
+      }
       if (isSolo() && !job) return { aid: await newAssignment({ ...j, id: jid }, S.user, { role: j.role, rate: f.dayRate.value(), basis: f.dayRate.basis(), crewCanEdit: true }) };
       return jid;
     },
@@ -476,7 +485,7 @@ async function pageJob(main, jobId) {
     h('button' + (view === 'all' ? '.on' : ''), { type: 'button', 'aria-pressed': String(view === 'all'), onclick: () => view !== 'all' && setView('all') }, `All crew (${allRows.length})`));
   head(main, {
     crumbs: [['Jobs', '#/jobs'], [job.name]], eyebrow: [job.billTo?.name, job.location].filter(Boolean).join(' · ') || 'Job',
-    title: job.name, sub: h('span.row', statusChip(job.status), h('span.mono', `${job.start ? fmtDate(job.start, 'short') : '—'} → ${job.end ? fmtDate(job.end, 'short') : '—'}`), job.projectCode ? h('span.mono.muted', job.projectCode) : null),
+    title: job.name, sub: h('span.row', statusChip(job.status), h('span.mono', `${job.start ? fmtDate(job.start, 'short') : '—'} → ${job.end ? fmtDate(job.end, 'short') : '—'}`), job.projectCode ? h('span.mono.muted', job.projectCode) : null, h('span.mono.muted', { title: 'Paid in → your currency' }, `${job.currency || 'EUR'} → ${job.homeCurrency || 'GBP'}`)),
     actions: [h('button.btn', { onclick: () => editJob(job) }, 'Edit job'), h('button.btn', { disabled: !as.length, title: as.length ? '' : 'Add crew first', onclick: async () => { if (await importTimes({ job, targets: rows.map(({ a, u }) => ({ a, user: u || { id: a.userId, name: a.userName } })) })) route(); } }, 'Import times'), h('button.btn.primary', { onclick: () => addCrew(job, as, users) }, '+ Add crew'),
       h('button.btn.ghost.danger', { onclick: async () => { if (await confirmBox(`Delete "${job.name}" and all ${as.length} timesheets on it? This can't be undone.`, 'Delete', true)) { await S.store.deleteJob(job.id); toast('Job deleted'); go('#/jobs'); } } }, 'Delete')],
   });
@@ -515,7 +524,7 @@ async function removeFromJob(job, a, u) {
 /** create a timesheet for `u` on `job` (blank days across the job dates unless given); returns its id */
 async function newAssignment(job, u, { role = '', rate = 450, basis = 'day', crewCanEdit = false, days } = {}) {
   if (!days) { const ds = dateRange(job.start, job.end); days = ds.map((d, i) => ({ date: d, type: i === 0 || i === ds.length - 1 ? 'Travel' : 'Live', start: '', finish: '' })); }
-  const home = u.billing?.homeCurrency || S.settings.homeCurrency || 'GBP';
+  const home = job.homeCurrency || 'GBP';
   const a = { id: `${job.id}_${u.id}`, jobId: job.id, userId: u.id, userName: u.name, role, dayRate: rate, rates: defaultRates(rate),
     rules: { ...defaultRules(), ...(S.settings.defaultRules || {}) }, fxLive: true, fxRate: (await tryLiveRate(job.currency || 'EUR', home))?.rate || num(S.settings.defaultFx) || 0.84, homeCurrency: home,
     crewCanEdit, days, expenses: [], invoices: [], payments: [], otInvoiced: {}, discount: 0 };
