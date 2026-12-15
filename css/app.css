@@ -202,6 +202,11 @@ table.t a.rowlink:hover { color: #fff; text-decoration: underline; text-decorati
 .rate-per { display: flex; gap: 8px; }
 .rate-per .i { flex: 1; min-width: 0; }
 .rate-per .per { flex: 0 0 auto; width: auto; }
+.paybtn { background: none; border: 0; padding: 2px 4px; margin: -2px -4px; border-radius: 6px; color: inherit; font: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.paybtn:hover { background: var(--panel2); }
+.paybtn .pen { color: var(--dim); font-size: 11px; }
+.paybtn:hover .pen { color: var(--accent); }
+td .sub-n.ovr, td span.ovr { color: var(--warn); }
 td .sub-n { font: 500 11px var(--mono); color: var(--dim); margin-top: 2px; }
 .i.ro { opacity: .8; }
 

@@ -146,7 +146,11 @@ export function dayCalc(a, day) {
     rate = day.type ? rateFor(a, day.type) : 0;
     pay = rate;
   }
-  return { minutes, hours, ot, otOverridden: hasOverride && eligible, t1Hours, t2Hours, t1Amt: t1Hours * t1, t2Amt: t2Hours * t2, pay, rate, paidHours, eligible };
+  // a pay amount set by hand for this day replaces the calculated day/hourly pay (overtime is unaffected)
+  const calcPay = pay;
+  const payOverridden = day.payOverride !== undefined && day.payOverride !== null && day.payOverride !== '';
+  if (payOverridden) pay = Math.max(0, Number(day.payOverride) || 0);
+  return { minutes, hours, ot, otOverridden: hasOverride && eligible, t1Hours, t2Hours, t1Amt: t1Hours * t1, t2Amt: t2Hours * t2, pay, calcPay, payOverridden, rate, paidHours, eligible };
 }
 
 const sum = (xs) => xs.reduce((s, x) => s + (Number(x) || 0), 0);

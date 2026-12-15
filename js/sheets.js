@@ -158,7 +158,9 @@ export function buildTimesheetExport({ a, job, user, ids = [101, 102, 103, 104],
     fz.set(r, 3, { f: `=IF(${mr}D${r + 1}="","",${mr}D${r + 1})`, nf: TIME, bg, h: 'RIGHT' });
     fz.set(r, 4, { f: `=${mr}E${r + 1}`, bg });
     fz.set(r, 5, { f: `=${mr}F${r + 1}`, nf: DUR, bg });
-    if (hourly) {
+    const payOv = d.payOverride !== undefined && d.payOverride !== null && d.payOverride !== '';
+    if (payOv) fz.set(r, 6, { v: Number(d.payOverride) || 0, nf: money, bg });
+    else if (hourly) {
       const hrs = `ROUND(F${r + 1}*24,4)`;
       const paid = otOn && !NO_OT_TYPES.includes(d.type) ? `MIN(${hrs},${Number(rules.otThreshold)})` : hrs;
       fz.set(r, 6, { f: `=IF(F${r + 1}="",0,ROUND(${roundH(paid)}*IFERROR(VLOOKUP(${rateKey(r + 1)},${rateRange},2,FALSE),0),2))`, nf: money, bg });

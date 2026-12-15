@@ -888,6 +888,27 @@ async function pageAssignment(main, id, tabArg) {
     ({ times: tabTimes, ot: tabOt, rates: tabRates, exp: tabExp, money: tabMoney }[tab] || tabTimes)();
   }
 
+  /** set (or clear) a hand-entered pay amount for one day */
+  async function editDayPay(d, c, upd) {
+    const amt = inp(c.payOverridden ? d.payOverride : '', { type: 'number', step: '0.01', min: '0', placeholder: String(c.calcPay ?? ''), autofocus: true });
+    const why = inp(d.payNote || '', { placeholder: 'e.g. Agreed flat fee, half day, bonus' });
+    const res = await modal(`Pay for ${fmtDate(d.date)}`, [
+      h('p', { style: { margin: 0 } }, `Calculated pay: ${money(c.calcPay, cur)}${isHourly(A) && c.paidHours ? ` (${c.paidHours} h × ${money(c.rate, cur)})` : ` (${d.type} rate)`}. Enter a different amount to use instead. Overtime for the day is still added on top.`),
+      field(`Pay for this day (${cur})`, amt, 'Leave empty to use the calculated pay'),
+      field('Reason (optional)', why, 'Shown as a note on the day'),
+    ], [{ label: 'Cancel' }, c.payOverridden ? { label: 'Use calculated pay', value: 'clear' } : null, { label: 'Set pay', primary: true, run: () => {
+      if (amt.value.trim() !== '' && !(num(amt.value) >= 0)) throw new Error('Enter an amount of 0 or more');
+      return 'set';
+    } }].filter(Boolean));
+    if (!res) return;
+    if (res === 'clear' || amt.value.trim() === '') {
+      if (d.payNote && d.notes) d.notes = d.notes.split(' · ').filter((x) => x !== d.payNote).join(' · ');
+      d.payOverride = null; delete d.payNote;
+    }
+    else { d.payOverride = num(amt.value); if (why.value.trim()) d.payNote = why.value.trim(); else delete d.payNote; if (why.value.trim() && !(d.notes || '').includes(why.value.trim())) d.notes = [d.notes, why.value.trim()].filter(Boolean).join(' · '); }
+    setDirty(); renderBody();
+  }
+
   // ── Timesheet tab
   function tabTimes() {
     const days = [...A.days].sort((x, y) => (x.date < y.date ? -1 : 1));
@@ -910,7 +931,9 @@ async function pageAssignment(main, id, tabArg) {
       const upd = () => {
         const c = dayCalc(A, d);
         hrs.textContent = c.minutes === null ? (d.start && !d.finish ? 'running' : '') : fmtHours(c.minutes);
-        pay.replaceChildren(money(c.pay, cur), isHourly(A) && c.paidHours ? h('div.sub-n', `${c.paidHours} h × ${money(c.rate, cur)}`) : '');
+        const sub = c.payOverridden ? h('div.sub-n.ovr', `set by hand · calc ${money(c.calcPay, cur)}`) : isHourly(A) && c.paidHours ? h('div.sub-n', `${c.paidHours} h × ${money(c.rate, cur)}`) : '';
+        const amt = h('span' + (c.payOverridden ? '.ovr' : ''), money(c.pay, cur));
+        pay.replaceChildren(admin ? h('button.paybtn', { type: 'button', title: 'Change the pay for this day', onclick: () => editDayPay(d, c, upd) }, amt, h('span.pen', '✎')) : amt, sub);
         ot.replaceChildren(c.ot ? h('span' + (c.otOverridden ? '.ovr' : ''), { title: c.otOverridden ? 'Set by hand' : '' }, String(c.ot)) : '');
         tr.classList.toggle('travel', d.type === 'Travel' || d.type === 'Dark');
         refreshFoot();
@@ -932,7 +955,7 @@ async function pageAssignment(main, id, tabArg) {
       } }, 'Import times') : null, canDays ? h('button.btn.sm', { onclick: addDay }, '+ Add day') : null),
       A.days.length ? h('div.tbl-wrap', h('table.t', h('thead', h('tr', ['Date', 'Type of day', 'Start', 'Finish', 'Hours', 'Pay', 'OT hrs', 'Notes', canDays ? '' : null].filter((x) => x !== null).map((x, i) => h('th' + ([4, 5, 6].includes(i) ? '.num' : ''), x)))), rowsBody, foot))
         : h('div.empty', 'No days yet.' + (canDays ? ' Add the first one.' : '')),
-      h('p.hint', { style: { marginTop: '10px' } }, 'Times are 24-hour (9:00, 21:46). A finish earlier than the start counts as past midnight. Travel and dark days are paid at their own rate and never earn overtime.'),
+      h('p.hint', { style: { marginTop: '10px' } }, 'Times are 24-hour (9:00, 21:46). A finish earlier than the start counts as past midnight. Travel and dark days are paid at their own rate and never earn overtime.' + (admin ? ' Click a day\'s pay to change it for that day.' : '')),
       t.weeks.length > 1 ? h('div.row', { style: { marginTop: '12px' } }, t.weeks.map((w) => h('span.chip', `Week ${w.week}: ${fmtHours(w.minutes)}`))) : null));
     refreshFoot();
   }
