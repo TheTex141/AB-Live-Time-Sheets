@@ -29,6 +29,7 @@
  *           POST /jobs-sheet-connect  { "sheet": "<Google Sheet link or id>" }
  *           POST /jobs-sheet-sync     → rewrites the Jobs tab now
  *           POST /jobs-sheet-unlink
+ *           GET  /status            → public: { state: 'working', show, until } or { state: 'open' } for ablive.tech
  * Cron trigger (Worker → Settings → Triggers): a schedule every 10 minutes refreshes the sheet.
  * Response: { ok: true, … } or { error: "…" }
  */
@@ -350,6 +351,25 @@ export async function jobsSheet({ action, idToken, sheet, env, fetchImpl = fetch
   return syncJobsSheet({ env, fetchImpl, now, ctx });
 }
 
+// ───────────── public "now working on" status for ablive.tech (show name + end date only)
+const londonDate = (now) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(now));
+/** Pure: the job running today (UK date), if any. Planning/live jobs only; live first, then the one ending soonest. */
+export function currentShow(jobs, now = Date.now()) {
+  const today = londonDate(now);
+  const on = jobs.filter((j) => j.start && j.start <= today && (j.end || j.start) >= today && ['planning', 'live'].includes(j.status || 'planning'));
+  on.sort((a, b) => ((b.status === 'live') - (a.status === 'live')) || (a.end || a.start).localeCompare(b.end || b.start));
+  const j = on[0];
+  return j ? { state: 'working', show: j.name || 'a show', until: j.end || j.start, today } : { state: 'open', today };
+}
+export async function publicStatus({ env, fetchImpl = fetch, now = Date.now() }) {
+  const projectId = env.PROJECT_ID;
+  if (!projectId || !env.SERVICE_ACCOUNT) throw new HttpError(500, 'Worker is not configured');
+  const sa = typeof env.SERVICE_ACCOUNT === 'string' ? JSON.parse(env.SERVICE_ACCOUNT) : env.SERVICE_ACCOUNT;
+  const token = await serviceAccessToken(sa, { fetchImpl, now });
+  const jobs = await listAll(fetchImpl, token, `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/jobs`);
+  return currentShow(jobs, now);
+}
+
 function cors(origin, env) {
   const allowed = String(env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
   const ok = allowed.includes(origin);
@@ -367,6 +387,16 @@ export default {
     const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...c.headers } });
     const url = new URL(request.url);
     if (request.method === 'GET' && url.pathname === '/') return reply(200, { service: 'AB LIVE Timesheets admin helper', ok: true });
+    if (request.method === 'GET' && url.pathname === '/status') {
+      // Public, read-only, cached 10 minutes: what show Alex is on today, for the ablive.tech home page.
+      const cache = caches.default, key = new Request(new URL('/status', request.url).toString());
+      const hit = await cache.match(key); if (hit) return hit;
+      let body, code = 200;
+      try { body = await publicStatus({ env }); } catch (e) { body = { state: 'unknown' }; code = 200; }
+      const res = new Response(JSON.stringify(body), { status: code, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=600' } });
+      if (body.state !== 'unknown') await cache.put(key, res.clone());
+      return res;
+    }
     if (!c.ok) return reply(403, { error: 'Origin not allowed' });
     if (request.method !== 'POST' || !['/reset-password', '/delete-user', '/website-job', '/jobs-sheet-info', '/jobs-sheet-connect', '/jobs-sheet-sync', '/jobs-sheet-unlink'].includes(url.pathname)) return reply(404, { error: 'Not found' });
     try {
