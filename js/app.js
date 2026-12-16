@@ -98,6 +98,20 @@ async function boot() {
     return;
   }
   window.addEventListener('hashchange', route);
+// ── keep the installed app up to date: when it comes back to the foreground, check whether the site has
+// a newer version (by the app file's ETag / Last-Modified) and reload, unless something is being edited
+let appStamp = null;
+const appVersion = () => fetch('js/app.js', { method: 'HEAD', cache: 'no-store' })
+  .then((r) => (r.ok ? r.headers.get('etag') || r.headers.get('last-modified') || null : null)).catch(() => null);
+appVersion().then((v) => { appStamp = v; });
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || !appStamp) return;
+  const v = await appVersion();
+  if (v && v !== appStamp && !S.dirty && !document.querySelector('.modal-bg')) {
+    try { const reg = await navigator.serviceWorker?.getRegistration(); await reg?.update(); } catch (e) { /* ignore */ }
+    location.reload();
+  }
+});
 document.addEventListener('visibilitychange', () => { // back in the app: refresh the clock
   if (document.visibilityState === 'visible' && S.user && !S.dirty && document.querySelector('.panel.clock')) route();
 });
@@ -650,9 +664,10 @@ async function myWork() {
     saved start still matches it. */
 function shiftStartMs(d) {
   if (!d?.start) return d?.clockIn || Date.now();
-  const [hh, mm] = d.start.split(':').map(Number);
-  const t = new Date(d.date + 'T12:00:00'); t.setHours(hh || 0, mm || 0, 0, 0);
-  if (d.clockIn) { const c = new Date(d.clockIn); if (localDay(c) === d.date && hhmm(c) === d.start) return d.clockIn; }
+  const mins = parseTime(d.start); // accepts 09:00, 9:00, 0900, 9.00, 9
+  if (mins === null) return d.clockIn || NaN; // unreadable start: only a real clock-in counts
+  const t = new Date(d.date + 'T12:00:00'); t.setHours(Math.floor(mins / 60), mins % 60, 0, 0);
+  if (d.clockIn) { const c = new Date(d.clockIn); if (localDay(c) === d.date && hhmm(c) === fmtTime(mins)) return d.clockIn; }
   return t.getTime();
 }
 
@@ -757,7 +772,7 @@ async function pageToday(main) {
       h('b', it.job.name), h('span', it.a.role || it.job.location || ''))));
   };
   if (open) {
-    status.append(h('span.chip.live', 'Clocked in'), h('span', ` since ${open.day.start}`));
+    status.append(h('span.chip.live', 'Clocked in'), h('span', ` since ${fmtTime(parseTime(open.day.start)) || open.day.start}`));
     if (open.auto) status.append(h('span.muted', '· from the start time on your timesheet'));
     panel.append(status, h('div.clock-job', open.job.name), h('div.muted.small', [open.a.role, open.day.type, open.day.date !== today ? 'started yesterday' : ''].filter(Boolean).join(' · ')), timer, btn);
     btn.onclick = clockOut;
