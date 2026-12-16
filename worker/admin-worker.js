@@ -174,8 +174,8 @@ export async function deleteUser({ idToken, uid, deleteTimesheets = false, env, 
 // ───────────── ablive.tech work list (data/work.json in the website repo)
 // Same rules as ablive.tech/admin: a client that's already on the site (by name, grid name or nickname,
 // ignoring case, accents and punctuation) gets the year and role added to its existing entry; never a duplicate.
-export const norm = (v) => String(v || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
-const slugify = (v) => String(v || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'client';
+export const norm = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
+const slugify = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'client';
 const uniqCI = (arr) => { const seen = new Set(); return arr.filter((x) => { const k = String(x).toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }); };
 const mergeRoles = (a, b) => uniqCI([...String(a || '').split('·'), ...String(b || '').split('·')].map((x) => x.trim()).filter(Boolean)).join(' · ');
 const keysOf = (c) => [c.name, ...(c.grid || []), ...(c.aliases || [])].map(norm).filter(Boolean);
