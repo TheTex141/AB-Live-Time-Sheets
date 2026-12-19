@@ -1,5 +1,7 @@
 # AB LIVE · Timesheets
 
+> 🌐 **ablive.tech/software/timesheets** · [Product page](https://ablive.tech/software/timesheets/) · part of [AB LIVE Software](https://ablive.tech/software/) by [Alex Bloch](https://ablive.tech/)
+
 A multi-user timesheet, overtime and invoicing site in the AB Live style. It's a static site for **GitHub Pages**, and **Firebase** (free Spark plan) stores the logins and data. Nothing needs a server, and Firebase's free tier doesn't go to sleep when nobody is using it, so the site is always available.
 
 - **Admins** create jobs and add crew to them. They enter or adjust days, times, rates and overtime rules, and record payments.
